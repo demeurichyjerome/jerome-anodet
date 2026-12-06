@@ -73,15 +73,13 @@ HP = {
     "dropout_compare": 0.2,
     # ---- anomaly score and threshold (section 5) ----
     "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
-    # ---- hyperparameter search (section 6) ----
-    "run_sweep": True,            # False: skip the search (saves time) and use "chosen_in_our_run"
-    "delta_r_max": 0.020,         # synthetic fault: extra resistance in the last cycle, in Ohm
-    "sweep": [("window", [10, 20, 40]),
-              ("kernel_layers", [(3, 3), (5, 3), (5, 5)]),
-              ("filters", [8, 16, 32])],
-    "smoothing_grid": [1, 3, 5, 10],   # S: moving mean of the score over the last S cycles (1 = none)
-    # result of our run (CPU, seed 42), used when run_sweep = False:
-    "chosen_in_our_run": {"window": 10, "kernel": 5, "layers": 5, "filters": 32, "dropout": 0.0},
+    # ---- candidates for the hyperparameter experiments (section 6) ----
+    # The values you CHOOSE are entered by hand after each plot in section 6 (cells marked "ENTER BY HAND").
+    "delta_r_max": 0.020,                          # synthetic fault: extra resistance in the last cycle, in Ohm
+    "cand_window": [10, 20, 40],                   # experiment 1
+    "cand_kernel_layers": [(3, 3), (5, 3), (5, 5)],  # experiment 2: (kernel, layers)
+    "cand_filters": [8, 16, 32],                   # experiment 3
+    "cand_smoothing": [1, 3, 5, 10],               # experiment 4: S cycles (1 = no smoothing)
 }
 print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
 """)
@@ -91,8 +89,8 @@ md(r"""
 # 1. Load the data
 
 The arrays were prepared by the course loader (`Dataset07_Battery_data_Loader.ipynb`) and are stored in our shared
-Google Drive folder. We download the folder with `gdown` (pre-installed in Colab). If the download does not work,
-mount your Drive instead and set `DATA_DIR` by hand (see the comment in the cell).
+Google Drive folder. We download the folder with `gdown` (pre-installed in Colab). If the download fails (e.g.
+"Network is unreachable"), the cell mounts your Google Drive and searches it for the data instead.
 
 Files we need (window = 80 time steps):
 
@@ -115,13 +113,19 @@ def find_data_dir(root):
 
 DATA_DIR = find_data_dir(LOCAL_DIR)
 if DATA_DIR is None:
-    import gdown
-    gdown.download_folder(DRIVE_FOLDER_URL, output=LOCAL_DIR, quiet=True)
-    DATA_DIR = find_data_dir(LOCAL_DIR)
-
-# Fallback if the download fails:
-# from google.colab import drive; drive.mount("/content/drive")
-# DATA_DIR = "/content/drive/MyDrive/<path to the folder with the .npy files>"
+    try:                                             # 1st try: download the shared folder with gdown
+        import gdown
+        gdown.download_folder(DRIVE_FOLDER_URL, output=LOCAL_DIR, quiet=True)
+        DATA_DIR = find_data_dir(LOCAL_DIR)
+    except Exception as e:
+        print("gdown download failed:", type(e).__name__)
+if DATA_DIR is None:                                 # 2nd try: mount your Google Drive and search it
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR = find_data_dir("/content/drive/MyDrive")
+if DATA_DIR is None:
+    raise FileNotFoundError("I_train_val.npy not found. If the data folder is only shared with you, add a shortcut "
+                            "to 'My Drive' (right click on the folder -> Organize -> Add shortcut) and run this cell again.")
 
 print("Data folder:", DATA_DIR)
 """)

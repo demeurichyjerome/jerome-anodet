@@ -1,5 +1,5 @@
-# Battery_1DCNN v5: complete code (steps 1-6). Each "# %%" marks one notebook cell.
-# Hyperparameters: see the cell "HP = {...}" near the top.
+# Battery_1DCNN v6: complete code. Each "# %%" marks one notebook cell.
+# Hyperparameters: cell "HP = {...}" near the top; chosen values: cells "ENTER BY HAND" in section 6.
 
 # %% [markdown]
 # # Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN
@@ -72,15 +72,13 @@ HP = {
     "dropout_compare": 0.2,
     # ---- anomaly score and threshold (section 5) ----
     "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
-    # ---- hyperparameter search (section 6) ----
-    "run_sweep": True,            # False: skip the search (saves time) and use "chosen_in_our_run"
-    "delta_r_max": 0.020,         # synthetic fault: extra resistance in the last cycle, in Ohm
-    "sweep": [("window", [10, 20, 40]),
-              ("kernel_layers", [(3, 3), (5, 3), (5, 5)]),
-              ("filters", [8, 16, 32])],
-    "smoothing_grid": [1, 3, 5, 10],   # S: moving mean of the score over the last S cycles (1 = none)
-    # result of our run (CPU, seed 42), used when run_sweep = False:
-    "chosen_in_our_run": {"window": 10, "kernel": 5, "layers": 5, "filters": 32, "dropout": 0.0},
+    # ---- candidates for the hyperparameter experiments (section 6) ----
+    # The values you CHOOSE are entered by hand after each plot in section 6 (cells marked "ENTER BY HAND").
+    "delta_r_max": 0.020,                          # synthetic fault: extra resistance in the last cycle, in Ohm
+    "cand_window": [10, 20, 40],                   # experiment 1
+    "cand_kernel_layers": [(3, 3), (5, 3), (5, 5)],  # experiment 2: (kernel, layers)
+    "cand_filters": [8, 16, 32],                   # experiment 3
+    "cand_smoothing": [1, 3, 5, 10],               # experiment 4: S cycles (1 = no smoothing)
 }
 print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
 
@@ -88,8 +86,8 @@ print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | w
 # # 1. Load the data
 #
 # The arrays were prepared by the course loader (`Dataset07_Battery_data_Loader.ipynb`) and are stored in our shared
-# Google Drive folder. We download the folder with `gdown` (pre-installed in Colab). If the download does not work,
-# mount your Drive instead and set `DATA_DIR` by hand (see the comment in the cell).
+# Google Drive folder. We download the folder with `gdown` (pre-installed in Colab). If the download fails (e.g.
+# "Network is unreachable"), the cell mounts your Google Drive and searches it for the data instead.
 #
 # Files we need (window = 80 time steps):
 #
@@ -112,13 +110,19 @@ def find_data_dir(root):
 
 DATA_DIR = find_data_dir(LOCAL_DIR)
 if DATA_DIR is None:
-    import gdown
-    gdown.download_folder(DRIVE_FOLDER_URL, output=LOCAL_DIR, quiet=True)
-    DATA_DIR = find_data_dir(LOCAL_DIR)
-
-# Fallback if the download fails:
-# from google.colab import drive; drive.mount("/content/drive")
-# DATA_DIR = "/content/drive/MyDrive/<path to the folder with the .npy files>"
+    try:                                             # 1st try: download the shared folder with gdown
+        import gdown
+        gdown.download_folder(DRIVE_FOLDER_URL, output=LOCAL_DIR, quiet=True)
+        DATA_DIR = find_data_dir(LOCAL_DIR)
+    except Exception as e:
+        print("gdown download failed:", type(e).__name__)
+if DATA_DIR is None:                                 # 2nd try: mount your Google Drive and search it
+    from google.colab import drive
+    drive.mount("/content/drive")
+    DATA_DIR = find_data_dir("/content/drive/MyDrive")
+if DATA_DIR is None:
+    raise FileNotFoundError("I_train_val.npy not found. If the data folder is only shared with you, add a shortcut "
+                            "to 'My Drive' (right click on the folder -> Organize -> Add shortcut) and run this cell again.")
 
 print("Data folder:", DATA_DIR)
 
@@ -880,12 +884,17 @@ plt.show()
 #
 # **Smoothing** (05a `moving_mean_backward`): the mean pack score over the last $S$ cycles, only past cycles.
 #
-# **Protocol (09b).** 5-fold CV over the 10 train_val packs. Start from the configuration of the hyperparameter cell,
-# change **one** design choice at a time, keep the value with the best mean AP, then go to the next choice.
+# **Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
+# After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
+# "ENTER BY HAND"; the next experiment uses it. The candidate values are set in the hyperparameter cell at the top.
 # Dropout was already tested in 4.3 and stays at 0.
 #
-# *Runtime:* about 35 trainings. A few minutes on a Colab GPU, about 15–25 minutes on a CPU. Set
-# `HP["run_sweep"] = False` to skip it.
+# **How to read the plots.** Top: mean AP ± std over the 5 folds (higher is better). Bottom: mean first alarm of the
+# synthetic fault (earlier is better). If two values are within each other's error bars, the difference is not
+# reliable; then we take the simpler (smaller, faster) model.
+#
+# *Runtime:* every candidate = 5 trainings (one per fold), about 2 minutes on a CPU, less on a Colab GPU. Results are
+# kept in a cache, so a configuration is never trained twice.
 
 # %%
 from sklearn.metrics import average_precision_score
@@ -939,75 +948,123 @@ def mean_std(results, key):
     return v.mean(), v.std()
 
 # %%
-def config_with(config, name, value):
-    c = dict(config)
-    if name == "kernel_layers":
-        c["kernel"], c["layers"] = value
-    else:
-        c[name] = value
-    return c
+cache = {}                            # configuration -> results of the 5 folds
 
 
-cache, sweep_log = {}, []          # cache: configuration -> results of the 5 folds
-best_config = dict(BASE_CONFIG, dropout=0.0)
-if HP["run_sweep"]:
-    t0 = time.time()
-    for name, values in HP["sweep"]:
-        rows = []
-        for value in values:
-            cfg = config_with(best_config, name, value)
-            key = tuple(sorted(cfg.items()))
-            if key not in cache:                                   # the current best was already trained
-                cache[key] = [train_fold(cfg, f) for f in range(N_FOLDS)]
-            ap, fa = mean_std(cache[key], "AP"), mean_std(cache[key], "first_alarm")
-            rows.append((value, ap, fa, cfg))
-            print(f"{name:>13s} = {str(value):<7s} AP {ap[0]:.3f} ± {ap[1]:.3f}   first alarm {fa[0]:5.1f} ± {fa[1]:4.1f}"
-                  f"   ({time.time() - t0:.0f} s)")
-        best = max(rows, key=lambda r: r[1][0])
-        best_config = best[3]
-        sweep_log.append((name, rows, best[0]))
-        print(f"   -> keep {name} = {best[0]}\n")
-else:
-    best_config = HP["chosen_in_our_run"] or best_config
-    cache[tuple(sorted(best_config.items()))] = [train_fold(best_config, f) for f in range(N_FOLDS)]
-best_results = cache[tuple(sorted(best_config.items()))]
+def run_candidates(configs):
+    # configs: {label: config}. Trains every configuration on the 5 folds (or takes it from the cache).
+    out, t0 = {}, time.time()
+    for label, cfg in configs.items():
+        key = tuple(sorted(cfg.items()))
+        if key not in cache:
+            cache[key] = [train_fold(cfg, f) for f in range(N_FOLDS)]
+        out[label] = cache[key]
+        ap, fa = mean_std(out[label], "AP"), mean_std(out[label], "first_alarm")
+        print(f"{label:<14s} AP {ap[0]:.3f} ± {ap[1]:.3f}   first alarm {fa[0]:5.1f} ± {fa[1]:4.1f}   ({time.time() - t0:.0f} s)")
+    return out
 
-# smoothing: evaluated on the already computed scores of the chosen configuration, no new training
-smooth = {S: [evaluate(r["clean"], r["faulty"], S) for r in best_results] for S in HP["smoothing_grid"]}
-S_BEST = max(HP["smoothing_grid"], key=lambda S: mean_std(smooth[S], "AP")[0])
-print("chosen configuration:", best_config, "| smoothing S =", S_BEST)
+
+def plot_experiment(results, title):
+    # results: {label: list of fold results with keys "AP" and "first_alarm"}
+    labels = list(results)
+    ap = [mean_std(results[l], "AP") for l in labels]
+    fa = [mean_std(results[l], "first_alarm") for l in labels]
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
+    for ax, vals, ylabel in [(axes[0], ap, "AP (synthetic fault), higher = better"),
+                             (axes[1], fa, "First alarm cycle, lower = better")]:
+        ax.bar(labels, [v[0] for v in vals], yerr=[v[1] for v in vals], capsize=5, color="tab:blue")
+        for x, v in enumerate(vals):
+            ax.text(x, v[0], f"{v[0]:.3f}" if vals is ap else f"{v[0]:.1f}", ha="center", va="bottom", fontsize=9)
+        ax.set_ylabel(ylabel)
+    axes[0].set_ylim(max(0.0, min(v[0] - v[1] for v in ap) - 0.05), 1.0)
+    fig.suptitle(f"{title} (mean ± std over 5 folds)")
+    plt.tight_layout()
+    plt.show()
 
 # %% [markdown]
-# ## Key plot: effect of each design choice
+# ## 6.1 Experiment 1: window length $L$
 #
-# **Why this plot?** As `present_sweep` in 09b: for every design choice the mean AP ± std over the 5 folds (top) and the
-# mean first alarm of the synthetic fault (bottom). Green = the value that was kept. The last column is the smoothing
-# $S$, evaluated on the chosen CNN. Look at the size of the error bars before trusting a difference.
+# How much current history does the CNN need? All other settings as in the hyperparameter cell
+# (kernel, layers, filters of section 4).
 
 # %%
-panels = [(n, [(str(v), ap, fa) for v, ap, fa, _ in rows], str(kept)) for n, rows, kept in sweep_log]
-panels.append(("smoothing S", [(str(S), mean_std(smooth[S], "AP"), mean_std(smooth[S], "first_alarm"))
-                               for S in HP["smoothing_grid"]], str(S_BEST)))
-fig, axes = plt.subplots(2, len(panels), figsize=(3.6 * len(panels), 6.5), sharey="row", squeeze=False)
-for j, (name, rows, kept) in enumerate(panels):
-    labels = [r[0] for r in rows]
-    colors = ["tab:green" if r[0] == kept else "tab:blue" for r in rows]
-    axes[0, j].bar(labels, [r[1][0] for r in rows], yerr=[r[1][1] for r in rows], color=colors, capsize=4)
-    axes[1, j].bar(labels, [r[2][0] for r in rows], yerr=[r[2][1] for r in rows], color=colors, capsize=4)
-    axes[0, j].set_title(name); axes[1, j].set_xlabel(name)
-axes[0, 0].set_ylabel("AP (synthetic fault)"); axes[1, 0].set_ylabel("First alarm cycle")
-axes[0, 0].set_ylim(max(0.0, min(r[1][0] - r[1][1] for _, rows, _ in panels for r in rows) - 0.05), 1.0)
-plt.suptitle("One change at a time (green = kept), mean ± std over 5 folds")
-plt.tight_layout()
-plt.show()
+exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in HP["cand_window"]})
+plot_experiment(exp_window, "Experiment 1: window length")
+
+# %% [markdown]
+# **Read the plot:** which window has the highest AP? Is the difference larger than the error bars? A window longer
+# than the receptive field (here $1 + 3 \cdot 4 = 13$) cannot help, the oldest positions are never used.
+
+# %%
+# ===== ENTER BY HAND: best window from the plot above =====
+CHOSEN_WINDOW = 10
+
+# %% [markdown]
+# ## 6.2 Experiment 2: kernel size × number of layers
+#
+# Together they set the receptive field $1 + n\,(k-1)$: (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+# The window is the one chosen in experiment 1.
+
+# %%
+exp_kl = run_candidates({f"k={k}, n={n}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, layers=n, dropout=0.0)
+                         for k, n in HP["cand_kernel_layers"]})
+plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
+
+# %% [markdown]
+# **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
+# field is longer than the window, the extra reach only sees the "at rest" padding.
+
+# %%
+# ===== ENTER BY HAND: best kernel size and number of layers from the plot above =====
+CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 5
+
+# %% [markdown]
+# ## 6.3 Experiment 3: number of filters
+#
+# More filters = more patterns the CNN can learn (capacity), but also more parameters.
+
+# %%
+exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
+                                                   layers=CHOSEN_LAYERS, filters=f, dropout=0.0)
+                              for f in HP["cand_filters"]})
+plot_experiment(exp_filters, "Experiment 3: number of filters")
+
+# %% [markdown]
+# **Read the plot:** does the larger model detect better, or only predict better (L9)? If the AP values overlap, the
+# smaller model is the safer choice.
+
+# %%
+# ===== ENTER BY HAND: best number of filters from the plot above =====
+CHOSEN_FILTERS = 32
+
+# %% [markdown]
+# ## 6.4 Experiment 4: smoothing over cycles
+#
+# No new training: we take the 5 trained CNNs of the chosen configuration and only change the post-processing, the
+# moving mean of the pack score over the last $S$ cycles. Smoothing removes cycle-to-cycle noise, but an alarm can only
+# come after a few high cycles (delay).
+
+# %%
+FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
+                    filters=CHOSEN_FILTERS, dropout=0.0)
+final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
+exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in HP["cand_smoothing"]}
+plot_experiment(exp_smooth, "Experiment 4: smoothing over S cycles")
+
+# %% [markdown]
+# **Read the plot:** does smoothing raise AP? Does it delay the first alarm, or make it earlier (less noise on healthy
+# packs allows a lower threshold)?
+
+# %%
+# ===== ENTER BY HAND: best smoothing S from the plot above =====
+CHOSEN_S = 5
+
+print("final configuration:", FINAL_CONFIG, "| smoothing S =", CHOSEN_S,
+      "| receptive field:", receptive_field(FINAL_CONFIG))
 
 # %% [markdown]
 # ## Think
-# - Which design choice changes the result most? Is any difference larger than the error bars?
-# - Does a longer window help? Compare with the receptive field of the chosen kernel × depth.
-# - Did larger models (more filters, more layers) detect *better*, or only predict better (L9)?
-# - Smoothing: does it raise AP? Does it delay the first alarm, or make it earlier (fewer false alarms allow a lower
-#   threshold)?
+# - Which design choice changed the result most? Was any difference larger than the error bars?
 # - Limitation: $\Delta R_\text{max}$ = 20 mΩ was chosen so that the size is similar to the real anomaly seen in the
 #   exploration, which uses a little knowledge of the test data. The real fault also has a capacity effect that the
 #   synthetic one does not have.
@@ -1015,7 +1072,7 @@ plt.show()
 # %% [markdown]
 # # 7. Final evaluation on the test packs
 #
-# Only now do we look at the test packs, with the configuration and smoothing $S$ chosen in section 6. For every fold
+# Only now do we look at the test packs, with the configuration and smoothing $S$ entered by hand in section 6. For every fold
 # the CNN trained on its 8 packs is applied unchanged to the 10 test packs; the threshold is the P99 of the smoothed
 # scores of its 2 **clean** validation packs. We report mean ± std over the 5 folds:
 # - **AP** over all test pack-cycles (label = pack label), threshold-free.
@@ -1025,11 +1082,11 @@ plt.show()
 
 # %%
 final = []
-for fold, r in enumerate(best_results):
+for fold, r in enumerate(final_results):
     vhat = cnn_predict(r["model_out"], I_test, test_packs)[..., None]
     s_raw, worst = pack_scores(cell_scores(Y_test - vhat))
-    s = moving_mean_backward(s_raw, S_BEST)
-    thr = np.percentile(moving_mean_backward(r["clean"], S_BEST), HP["threshold_percentile"])
+    s = moving_mean_backward(s_raw, CHOSEN_S)
+    thr = np.percentile(moving_mean_backward(r["clean"], CHOSEN_S), HP["threshold_percentile"])
     alarms = [first_alarm(si, thr) for si in s]
     final.append({
         "score_raw": s_raw, "score": s, "threshold": thr, "alarms": alarms,
@@ -1062,7 +1119,7 @@ for i in range(len(test_packs)):
     ax.plot(final[0]["score"][i], color="tab:red" if y_test[i] else "tab:blue", lw=1)
 ax.axhline(final[0]["threshold"], color="k", ls="--", lw=1, label="threshold fold 0")
 ax.plot([], [], color="tab:red", label="abnormal"); ax.plot([], [], color="tab:blue", label="normal")
-ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {S_BEST} [mV]")
+ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {CHOSEN_S} [mV]")
 ax.set_title("(a) Test packs, fold 0"); ax.legend(fontsize=8)
 
 ax = axes[1]
@@ -1088,8 +1145,8 @@ plt.show()
 os.makedirs("results", exist_ok=True)
 np.savez("results/scores_CNN.npz",
          test_scores=np.stack([f["score_raw"] for f in final]),        # (folds, test packs, cycles)
-         val_scores=np.stack([r["clean"] for r in best_results]),       # (folds, 2, cycles)
-         test_names=names_test, y_test=y_test, smoothing=S_BEST, config=str(best_config))
+         val_scores=np.stack([r["clean"] for r in final_results]),       # (folds, 2, cycles)
+         test_names=names_test, y_test=y_test, smoothing=CHOSEN_S, config=str(FINAL_CONFIG))
 print("saved results/scores_CNN.npz")
 # in Colab: download it with  from google.colab import files; files.download("results/scores_CNN.npz")
 

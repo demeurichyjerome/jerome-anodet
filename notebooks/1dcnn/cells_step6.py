@@ -3,7 +3,7 @@
 md(r"""
 # 7. Final evaluation on the test packs
 
-Only now do we look at the test packs, with the configuration and smoothing $S$ chosen in section 6. For every fold
+Only now do we look at the test packs, with the configuration and smoothing $S$ entered by hand in section 6. For every fold
 the CNN trained on its 8 packs is applied unchanged to the 10 test packs; the threshold is the P99 of the smoothed
 scores of its 2 **clean** validation packs. We report mean ± std over the 5 folds:
 - **AP** over all test pack-cycles (label = pack label), threshold-free.
@@ -13,11 +13,11 @@ scores of its 2 **clean** validation packs. We report mean ± std over the 5 fol
 """)
 code(r"""
 final = []
-for fold, r in enumerate(best_results):
+for fold, r in enumerate(final_results):
     vhat = cnn_predict(r["model_out"], I_test, test_packs)[..., None]
     s_raw, worst = pack_scores(cell_scores(Y_test - vhat))
-    s = moving_mean_backward(s_raw, S_BEST)
-    thr = np.percentile(moving_mean_backward(r["clean"], S_BEST), HP["threshold_percentile"])
+    s = moving_mean_backward(s_raw, CHOSEN_S)
+    thr = np.percentile(moving_mean_backward(r["clean"], CHOSEN_S), HP["threshold_percentile"])
     alarms = [first_alarm(si, thr) for si in s]
     final.append({
         "score_raw": s_raw, "score": s, "threshold": thr, "alarms": alarms,
@@ -51,7 +51,7 @@ for i in range(len(test_packs)):
     ax.plot(final[0]["score"][i], color="tab:red" if y_test[i] else "tab:blue", lw=1)
 ax.axhline(final[0]["threshold"], color="k", ls="--", lw=1, label="threshold fold 0")
 ax.plot([], [], color="tab:red", label="abnormal"); ax.plot([], [], color="tab:blue", label="normal")
-ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {S_BEST} [mV]")
+ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {CHOSEN_S} [mV]")
 ax.set_title("(a) Test packs, fold 0"); ax.legend(fontsize=8)
 
 ax = axes[1]
@@ -78,8 +78,8 @@ code(r"""
 os.makedirs("results", exist_ok=True)
 np.savez("results/scores_CNN.npz",
          test_scores=np.stack([f["score_raw"] for f in final]),        # (folds, test packs, cycles)
-         val_scores=np.stack([r["clean"] for r in best_results]),       # (folds, 2, cycles)
-         test_names=names_test, y_test=y_test, smoothing=S_BEST, config=str(best_config))
+         val_scores=np.stack([r["clean"] for r in final_results]),       # (folds, 2, cycles)
+         test_names=names_test, y_test=y_test, smoothing=CHOSEN_S, config=str(FINAL_CONFIG))
 print("saved results/scores_CNN.npz")
 # in Colab: download it with  from google.colab import files; files.download("results/scores_CNN.npz")
 """)
