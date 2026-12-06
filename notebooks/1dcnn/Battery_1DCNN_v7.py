@@ -1,5 +1,5 @@
-# Battery_1DCNN v6: complete code. Each "# %%" marks one notebook cell.
-# Hyperparameters: cell "HP = {...}" near the top; chosen values: cells "ENTER BY HAND" in section 6.
+# Battery_1DCNN v7: complete code. Each "# %%" marks one notebook cell.
+# Settings: cells marked "SET HERE" (where they are used) and "ENTER BY HAND" (section 6, after each plot).
 
 # %% [markdown]
 # # Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN
@@ -46,41 +46,9 @@ np.random.seed(SEED)
 
 plt.rcParams["figure.dpi"] = 110
 
-# %% [markdown]
-# ## Hyperparameters: change them here
-#
-# All settings of the CNN are collected in this one cell, so you never have to search the code. After a change, run the
-# notebook again from here (Runtime → Run after). What each value does is explained in the section given in brackets.
-
-# %%
-HP = {
-    # ---- input (section 3) ----
-    "window": 20,          # L: number of past time steps the CNN sees for one prediction
-    # ---- network (section 4) ----
-    "layers": 3,           # number of causal convolution layers
-    "kernel": 5,           # filter length; receptive field = 1 + layers * (kernel - 1)
-    "filters": 16,         # number of filters per layer
-    "dropout": 0.0,        # dropout after every convolution (0 = off)
-    # ---- training (section 4.1) ----
-    "lr": 1e-3,            # start learning rate of Adam
-    "batch_size": 512,     # samples per mini-batch
-    "max_epochs": 60,      # upper limit for the number of epochs
-    "patience": 8,         # early stopping: stop after this many epochs without improvement on validation
-    "lr_factor": 0.5,      # learning rate is multiplied by this factor ...
-    "lr_patience": 3,      # ... after this many epochs without improvement (ReduceLROnPlateau)
-    # ---- dropout comparison (section 4.3) ----
-    "dropout_compare": 0.2,
-    # ---- anomaly score and threshold (section 5) ----
-    "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
-    # ---- candidates for the hyperparameter experiments (section 6) ----
-    # The values you CHOOSE are entered by hand after each plot in section 6 (cells marked "ENTER BY HAND").
-    "delta_r_max": 0.020,                          # synthetic fault: extra resistance in the last cycle, in Ohm
-    "cand_window": [10, 20, 40],                   # experiment 1
-    "cand_kernel_layers": [(3, 3), (5, 3), (5, 5)],  # experiment 2: (kernel, layers)
-    "cand_filters": [8, 16, 32],                   # experiment 3
-    "cand_smoothing": [1, 3, 5, 10],               # experiment 4: S cycles (1 = no smoothing)
-}
-print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
+# All settings are collected in this dictionary. They are set where they are used, in the cells marked
+# "SET HERE" (window: section 3, network and training: section 4, threshold: section 5, experiments: section 6).
+HP = {}
 
 # %% [markdown]
 # # 1. Load the data
@@ -313,7 +281,11 @@ print("validation packs:", [str(names_trv[p]) for p in val_packs])
 # these special cases as normal. We still score them later.
 
 # %%
-WINDOW = HP["window"]   # set in the hyperparameter cell at the top
+# ===== SET HERE: input window =====
+HP["window"] = 20      # L: number of past time steps the CNN sees for one prediction (plot 2(d): reaction after 1 step)
+
+# %%
+WINDOW = HP["window"]
 T_START = 1      # first target time step (step 0 = rested voltage before the load)
 
 
@@ -464,12 +436,19 @@ print(f"    target: cell-mean voltage [mV]  min {yr_train.min():7.1f}   mean {yr
 #   current × age).
 # - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
 #
-# **Starting configuration** (hyperparameter cell at the top): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
+# **Starting configuration** (cell "SET HERE: network architecture" below): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
 # time steps. This covers the current
 # step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
 # cross-validation, **one change at a time** (09b).
 #
 # *Runtime:* one training takes roughly 20–60 s on a Colab CPU; a GPU runtime (Runtime → Change runtime type) is faster.
+
+# %%
+# ===== SET HERE: network architecture =====
+HP["layers"] = 3       # number of causal convolution layers
+HP["kernel"] = 5       # filter length; receptive field = 1 + layers * (kernel - 1)
+HP["filters"] = 16     # number of filters per layer
+HP["dropout"] = 0.0    # dropout after every convolution (0 = off), tested in section 4.3
 
 # %%
 import random
@@ -517,7 +496,6 @@ def receptive_field(config):
     return 1 + config["layers"] * (config["kernel"] - 1)
 
 
-# the network settings come from the hyperparameter cell at the top
 BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "layers", "filters", "dropout"]}
 print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], layers=BASE_CONFIG["layers"]))
 print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "layers"]})),
@@ -615,6 +593,17 @@ def rmse(R, mask=None):
     # root mean squared residual in mV; mask (packs, cycles) selects cycles (e.g. without early stop)
     R = R if mask is None else R[mask]
     return float(np.sqrt(np.mean(R ** 2)))
+
+# %%
+# ===== SET HERE: training =====
+# Look at the learning curves in the plot below: if they jump a lot, try a smaller learning rate;
+# if the best epoch is close to max_epochs, allow more epochs.
+HP["lr"] = 1e-3          # start learning rate of Adam
+HP["batch_size"] = 512   # samples per mini-batch
+HP["max_epochs"] = 60    # upper limit for the number of epochs
+HP["patience"] = 8       # early stopping: stop after this many epochs without improvement on validation
+HP["lr_factor"] = 0.5    # learning rate is multiplied by this factor ...
+HP["lr_patience"] = 3    # ... after this many epochs without improvement (ReduceLROnPlateau)
 
 # %%
 t0 = time.time()
@@ -729,6 +718,9 @@ plt.show()
 # (standardized target). Top: without dropout, bottom: with dropout.
 
 # %%
+# ===== SET HERE: dropout value to compare with "no dropout" =====
+HP["dropout_compare"] = 0.2
+
 dropout_runs = {}
 for p in [0.0, HP["dropout_compare"]]:
     config = dict(BASE_CONFIG, dropout=p)
@@ -784,6 +776,10 @@ plt.show()
 # - **Threshold** = the `HP["threshold_percentile"]` (99th) percentile of the pack scores of the **healthy validation
 #   packs**. So about 1 % of healthy cycles are above it (the false-alarm rate we accept). The test packs are not used.
 # - **First alarm** = the first cycle in which the pack score is above the threshold.
+
+# %%
+# ===== SET HERE: threshold =====
+HP["threshold_percentile"] = 99   # threshold = this percentile of the healthy validation pack scores
 
 # %%
 def cell_scores(R):
@@ -886,7 +882,7 @@ plt.show()
 #
 # **Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
 # After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
-# "ENTER BY HAND"; the next experiment uses it. The candidate values are set in the hyperparameter cell at the top.
+# "ENTER BY HAND"; the next experiment uses it. The candidate values are set at the top of each experiment cell.
 # Dropout was already tested in 4.3 and stays at 0.
 #
 # **How to read the plots.** Top: mean AP ± std over the 5 folds (higher is better). Bottom: mean first alarm of the
@@ -897,11 +893,16 @@ plt.show()
 # kept in a cache, so a configuration is never trained twice.
 
 # %%
+# ===== SET HERE: size of the synthetic fault =====
+HP["delta_r_max"] = 0.020    # extra resistance of the faulty cell in the last cycle, in Ohm (20 mOhm)
+
+# %%
 from sklearn.metrics import average_precision_score
 
 
-def inject_fault(V, I, packs, fault_cells, delta_r_max=HP["delta_r_max"]):
+def inject_fault(V, I, packs, fault_cells, delta_r_max=None):
     # copy of V[packs] where cell fault_cells[i] of pack i gets a growing extra resistance
+    delta_r_max = HP["delta_r_max"] if delta_r_max is None else delta_r_max
     Vf = V[packs].copy()
     I_prev = np.concatenate([np.zeros_like(I[packs][:, :, :1]), I[packs][:, :, :-1]], axis=2)   # I(t-1)
     delta_r = delta_r_max * np.arange(V.shape[1]) / (V.shape[1] - 1)                          # per cycle
@@ -984,11 +985,12 @@ def plot_experiment(results, title):
 # %% [markdown]
 # ## 6.1 Experiment 1: window length $L$
 #
-# How much current history does the CNN need? All other settings as in the hyperparameter cell
+# How much current history does the CNN need? All other settings as in section 4
 # (kernel, layers, filters of section 4).
 
 # %%
-exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in HP["cand_window"]})
+CANDIDATES = [10, 20, 40]            # <- SET HERE: window lengths to compare
+exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in CANDIDATES})
 plot_experiment(exp_window, "Experiment 1: window length")
 
 # %% [markdown]
@@ -1006,8 +1008,9 @@ CHOSEN_WINDOW = 10
 # The window is the one chosen in experiment 1.
 
 # %%
+CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size, layers) to compare
 exp_kl = run_candidates({f"k={k}, n={n}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, layers=n, dropout=0.0)
-                         for k, n in HP["cand_kernel_layers"]})
+                         for k, n in CANDIDATES})
 plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
 
 # %% [markdown]
@@ -1024,9 +1027,10 @@ CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 5
 # More filters = more patterns the CNN can learn (capacity), but also more parameters.
 
 # %%
+CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
                                                    layers=CHOSEN_LAYERS, filters=f, dropout=0.0)
-                              for f in HP["cand_filters"]})
+                              for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 
 # %% [markdown]
@@ -1048,7 +1052,8 @@ CHOSEN_FILTERS = 32
 FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
                     filters=CHOSEN_FILTERS, dropout=0.0)
 final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
-exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in HP["cand_smoothing"]}
+CANDIDATES = [1, 3, 5, 10]           # <- SET HERE: smoothing windows S to compare (1 = none)
+exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in CANDIDATES}
 plot_experiment(exp_smooth, "Experiment 4: smoothing over S cycles")
 
 # %% [markdown]

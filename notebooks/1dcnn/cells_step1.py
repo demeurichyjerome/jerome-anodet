@@ -45,43 +45,10 @@ SEED = 42
 np.random.seed(SEED)
 
 plt.rcParams["figure.dpi"] = 110
-""")
 
-md(r"""
-## Hyperparameters: change them here
-
-All settings of the CNN are collected in this one cell, so you never have to search the code. After a change, run the
-notebook again from here (Runtime → Run after). What each value does is explained in the section given in brackets.
-""")
-code(r"""
-HP = {
-    # ---- input (section 3) ----
-    "window": 20,          # L: number of past time steps the CNN sees for one prediction
-    # ---- network (section 4) ----
-    "layers": 3,           # number of causal convolution layers
-    "kernel": 5,           # filter length; receptive field = 1 + layers * (kernel - 1)
-    "filters": 16,         # number of filters per layer
-    "dropout": 0.0,        # dropout after every convolution (0 = off)
-    # ---- training (section 4.1) ----
-    "lr": 1e-3,            # start learning rate of Adam
-    "batch_size": 512,     # samples per mini-batch
-    "max_epochs": 60,      # upper limit for the number of epochs
-    "patience": 8,         # early stopping: stop after this many epochs without improvement on validation
-    "lr_factor": 0.5,      # learning rate is multiplied by this factor ...
-    "lr_patience": 3,      # ... after this many epochs without improvement (ReduceLROnPlateau)
-    # ---- dropout comparison (section 4.3) ----
-    "dropout_compare": 0.2,
-    # ---- anomaly score and threshold (section 5) ----
-    "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
-    # ---- candidates for the hyperparameter experiments (section 6) ----
-    # The values you CHOOSE are entered by hand after each plot in section 6 (cells marked "ENTER BY HAND").
-    "delta_r_max": 0.020,                          # synthetic fault: extra resistance in the last cycle, in Ohm
-    "cand_window": [10, 20, 40],                   # experiment 1
-    "cand_kernel_layers": [(3, 3), (5, 3), (5, 5)],  # experiment 2: (kernel, layers)
-    "cand_filters": [8, 16, 32],                   # experiment 3
-    "cand_smoothing": [1, 3, 5, 10],               # experiment 4: S cycles (1 = no smoothing)
-}
-print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
+# All settings are collected in this dictionary. They are set where they are used, in the cells marked
+# "SET HERE" (window: section 3, network and training: section 4, threshold: section 5, experiments: section 6).
+HP = {}
 """)
 
 # ---------------------------------------------------------------------------

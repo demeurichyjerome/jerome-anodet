@@ -25,7 +25,7 @@ $$V_\text{fault}(t) = V(t) - \Delta R(\text{cycle}) \cdot I(t-1), \qquad \Delta 
 
 **Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
 After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
-"ENTER BY HAND"; the next experiment uses it. The candidate values are set in the hyperparameter cell at the top.
+"ENTER BY HAND"; the next experiment uses it. The candidate values are set at the top of each experiment cell.
 Dropout was already tested in 4.3 and stays at 0.
 
 **How to read the plots.** Top: mean AP ± std over the 5 folds (higher is better). Bottom: mean first alarm of the
@@ -36,11 +36,16 @@ reliable; then we take the simpler (smaller, faster) model.
 kept in a cache, so a configuration is never trained twice.
 """)
 code(r"""
+# ===== SET HERE: size of the synthetic fault =====
+HP["delta_r_max"] = 0.020    # extra resistance of the faulty cell in the last cycle, in Ohm (20 mOhm)
+""")
+code(r"""
 from sklearn.metrics import average_precision_score
 
 
-def inject_fault(V, I, packs, fault_cells, delta_r_max=HP["delta_r_max"]):
+def inject_fault(V, I, packs, fault_cells, delta_r_max=None):
     # copy of V[packs] where cell fault_cells[i] of pack i gets a growing extra resistance
+    delta_r_max = HP["delta_r_max"] if delta_r_max is None else delta_r_max
     Vf = V[packs].copy()
     I_prev = np.concatenate([np.zeros_like(I[packs][:, :, :1]), I[packs][:, :, :-1]], axis=2)   # I(t-1)
     delta_r = delta_r_max * np.arange(V.shape[1]) / (V.shape[1] - 1)                          # per cycle
@@ -124,11 +129,12 @@ def plot_experiment(results, title):
 md(r"""
 ## 6.1 Experiment 1: window length $L$
 
-How much current history does the CNN need? All other settings as in the hyperparameter cell
+How much current history does the CNN need? All other settings as in section 4
 (kernel, layers, filters of section 4).
 """)
 code(r"""
-exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in HP["cand_window"]})
+CANDIDATES = [10, 20, 40]            # <- SET HERE: window lengths to compare
+exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in CANDIDATES})
 plot_experiment(exp_window, "Experiment 1: window length")
 """)
 md(r"""
@@ -147,8 +153,9 @@ Together they set the receptive field $1 + n\,(k-1)$: (3, 3) → 7, (5, 3) → 1
 The window is the one chosen in experiment 1.
 """)
 code(r"""
+CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size, layers) to compare
 exp_kl = run_candidates({f"k={k}, n={n}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, layers=n, dropout=0.0)
-                         for k, n in HP["cand_kernel_layers"]})
+                         for k, n in CANDIDATES})
 plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
 """)
 md(r"""
@@ -166,9 +173,10 @@ md(r"""
 More filters = more patterns the CNN can learn (capacity), but also more parameters.
 """)
 code(r"""
+CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
                                                    layers=CHOSEN_LAYERS, filters=f, dropout=0.0)
-                              for f in HP["cand_filters"]})
+                              for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 """)
 md(r"""
@@ -191,7 +199,8 @@ code(r"""
 FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
                     filters=CHOSEN_FILTERS, dropout=0.0)
 final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
-exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in HP["cand_smoothing"]}
+CANDIDATES = [1, 3, 5, 10]           # <- SET HERE: smoothing windows S to compare (1 = none)
+exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in CANDIDATES}
 plot_experiment(exp_smooth, "Experiment 4: smoothing over S cycles")
 """)
 md(r"""

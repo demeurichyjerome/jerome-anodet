@@ -60,7 +60,11 @@ applied, so we do not use it as a target ($t \ge 1$).
 these special cases as normal. We still score them later.
 """)
 code(r"""
-WINDOW = HP["window"]   # set in the hyperparameter cell at the top
+# ===== SET HERE: input window =====
+HP["window"] = 20      # L: number of past time steps the CNN sees for one prediction (plot 2(d): reaction after 1 step)
+""")
+code(r"""
+WINDOW = HP["window"]
 T_START = 1      # first target time step (step 0 = rested voltage before the load)
 
 

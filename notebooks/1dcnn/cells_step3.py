@@ -17,12 +17,19 @@ network can. We use the causal 1D-CNN of notebook 09a:
   current × age).
 - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
 
-**Starting configuration** (hyperparameter cell at the top): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
+**Starting configuration** (cell "SET HERE: network architecture" below): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
 time steps. This covers the current
 step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
 cross-validation, **one change at a time** (09b).
 
 *Runtime:* one training takes roughly 20–60 s on a Colab CPU; a GPU runtime (Runtime → Change runtime type) is faster.
+""")
+code(r"""
+# ===== SET HERE: network architecture =====
+HP["layers"] = 3       # number of causal convolution layers
+HP["kernel"] = 5       # filter length; receptive field = 1 + layers * (kernel - 1)
+HP["filters"] = 16     # number of filters per layer
+HP["dropout"] = 0.0    # dropout after every convolution (0 = off), tested in section 4.3
 """)
 code(r"""
 import random
@@ -70,7 +77,6 @@ def receptive_field(config):
     return 1 + config["layers"] * (config["kernel"] - 1)
 
 
-# the network settings come from the hyperparameter cell at the top
 BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "layers", "filters", "dropout"]}
 print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], layers=BASE_CONFIG["layers"]))
 print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "layers"]})),
@@ -169,6 +175,17 @@ def rmse(R, mask=None):
     # root mean squared residual in mV; mask (packs, cycles) selects cycles (e.g. without early stop)
     R = R if mask is None else R[mask]
     return float(np.sqrt(np.mean(R ** 2)))
+""")
+code(r"""
+# ===== SET HERE: training =====
+# Look at the learning curves in the plot below: if they jump a lot, try a smaller learning rate;
+# if the best epoch is close to max_epochs, allow more epochs.
+HP["lr"] = 1e-3          # start learning rate of Adam
+HP["batch_size"] = 512   # samples per mini-batch
+HP["max_epochs"] = 60    # upper limit for the number of epochs
+HP["patience"] = 8       # early stopping: stop after this many epochs without improvement on validation
+HP["lr_factor"] = 0.5    # learning rate is multiplied by this factor ...
+HP["lr_patience"] = 3    # ... after this many epochs without improvement (ReduceLROnPlateau)
 """)
 code(r"""
 t0 = time.time()

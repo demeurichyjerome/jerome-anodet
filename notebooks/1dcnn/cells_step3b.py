@@ -19,6 +19,9 @@ Left: RMSE in mV per epoch (our counterpart of the accuracy curve; lower is bett
 (standardized target). Top: without dropout, bottom: with dropout.
 """)
 code(r"""
+# ===== SET HERE: dropout value to compare with "no dropout" =====
+HP["dropout_compare"] = 0.2
+
 dropout_runs = {}
 for p in [0.0, HP["dropout_compare"]]:
     config = dict(BASE_CONFIG, dropout=p)

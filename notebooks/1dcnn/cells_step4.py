@@ -18,6 +18,10 @@ $r_c(t) = V_c(t) - \hat V(t)$. We turn it into one number per cell and cycle, an
 - **First alarm** = the first cycle in which the pack score is above the threshold.
 """)
 code(r"""
+# ===== SET HERE: threshold =====
+HP["threshold_percentile"] = 99   # threshold = this percentile of the healthy validation pack scores
+""")
+code(r"""
 def cell_scores(R):
     # R: residual (packs, cycles, steps, cells) in mV -> one-sided mean per cell and cycle, (packs, cycles, cells)
     return np.maximum(0.0, -R).mean(axis=2)
