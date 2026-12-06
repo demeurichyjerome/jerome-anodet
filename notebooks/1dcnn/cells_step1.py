@@ -47,6 +47,34 @@ np.random.seed(SEED)
 plt.rcParams["figure.dpi"] = 110
 """)
 
+md(r"""
+## Hyperparameters: change them here
+
+All settings of the CNN are collected in this one cell, so you never have to search the code. After a change, run the
+notebook again from here (Runtime → Run after). What each value does is explained in the section given in brackets.
+""")
+code(r"""
+HP = {
+    # ---- input (section 3) ----
+    "window": 20,          # L: number of past time steps the CNN sees for one prediction
+    # ---- network (section 4) ----
+    "layers": 3,           # number of causal convolution layers
+    "kernel": 5,           # filter length; receptive field = 1 + layers * (kernel - 1)
+    "filters": 16,         # number of filters per layer
+    "dropout": 0.0,        # dropout after every convolution (0 = off)
+    # ---- training (section 4.1) ----
+    "lr": 1e-3,            # start learning rate of Adam
+    "batch_size": 512,     # samples per mini-batch
+    "max_epochs": 60,      # upper limit for the number of epochs
+    "patience": 8,         # early stopping: stop after this many epochs without improvement on validation
+    "lr_factor": 0.5,      # learning rate is multiplied by this factor ...
+    "lr_patience": 3,      # ... after this many epochs without improvement (ReduceLROnPlateau)
+    # ---- dropout comparison (section 4.3) ----
+    "dropout_compare": 0.2,
+}
+print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
+""")
+
 # ---------------------------------------------------------------------------
 md(r"""
 # 1. Load the data

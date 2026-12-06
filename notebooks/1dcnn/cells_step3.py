@@ -17,7 +17,8 @@ network can. We use the causal 1D-CNN of notebook 09a:
   current × age).
 - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
 
-**Starting configuration:** 3 layers, kernel 5, 16 filters, no dropout → RF = 13 time steps. This covers the current
+**Starting configuration** (hyperparameter cell at the top): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
+time steps. This covers the current
 step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
 cross-validation, **one change at a time** (09b).
 
@@ -69,7 +70,8 @@ def receptive_field(config):
     return 1 + config["layers"] * (config["kernel"] - 1)
 
 
-BASE_CONFIG = {"window": WINDOW, "kernel": 5, "layers": 3, "filters": 16, "dropout": 0.0}
+# the network settings come from the hyperparameter cell at the top
+BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "layers", "filters", "dropout"]}
 print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], layers=BASE_CONFIG["layers"]))
 print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "layers"]})),
       "| receptive field:", receptive_field(BASE_CONFIG), "time steps")
@@ -81,11 +83,17 @@ md(r"""
 - **Standardization** of every input channel and of the target with the mean and standard deviation of the
   **training packs only** (the validation and test packs must not influence the preprocessing, otherwise information
   leaks).
-- **Loss:** mean squared error (MSE) on the standardized cell-mean voltage. **Optimizer:** Adam, learning rate
-  $10^{-3}$, mini-batches of 512 samples.
+- **Loss:** mean squared error (MSE) on the standardized cell-mean voltage. **Optimizer:** Adam with start learning
+  rate `HP["lr"]` and mini-batches of `HP["batch_size"]` samples.
+- **Learning-rate schedule (`ReduceLROnPlateau`):** if the validation loss has not improved for `HP["lr_patience"]`
+  epochs, the learning rate is multiplied by `HP["lr_factor"]`. Our first run (fixed learning rate, at most 25
+  epochs) had jumpy learning curves and was still improving at the last epoch; more epochs and smaller steps late in
+  training should help with both.
 - **Early stopping** as in 09a: after every epoch we compute the loss on the validation packs. If it has not improved
-  for 4 epochs, we stop and restore the weights of the best epoch. This prevents overfitting without having to guess
-  the number of epochs.
+  for `HP["patience"]` epochs (at most `HP["max_epochs"]`), we stop and restore the weights of the best epoch. This
+  prevents overfitting without having to guess the number of epochs.
+- Besides the MSE we also store the **RMSE in mV** per epoch: the same information, but in a unit we can compare with
+  the anomaly (40–90 mV). This is our counterpart of the "accuracy" curve of a classifier.
 - Seeds for numpy, random and torch are fixed, so a run is reproducible (on the same hardware).
 """)
 code(r"""
@@ -95,7 +103,7 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
-def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, max_epochs=25, patience=4, batch_size=512, verbose=False):
+def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, hp=HP, verbose=False):
     # Xr_*: (n, window, 3) input windows, yr_*: (n,) cell-mean voltage in mV
     set_seed(seed)
     # ---- standardize every channel and the target with TRAINING statistics only ----
@@ -107,9 +115,12 @@ def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, max_epochs=25, pati
     # ---- model and training loop with early stopping (as in 09a) ----
     model = CNNRegressor(filters=config["filters"], kernel=config["kernel"], layers=config["layers"],
                          dropout=config["dropout"]).to(DEVICE)
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-    history, best_loss, best_state, bad_epochs = {"train": [], "val": []}, np.inf, None, 0
-    for epoch in range(max_epochs):
+    optimizer = torch.optim.Adam(model.parameters(), lr=hp["lr"])
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=hp["lr_factor"], patience=hp["lr_patience"])
+    batch_size = hp["batch_size"]
+    history = {"train": [], "val": [], "train_rmse_mV": [], "val_rmse_mV": [], "lr": []}
+    best_loss, best_state, bad_epochs = np.inf, None, 0
+    for epoch in range(hp["max_epochs"]):
         model.train()
         perm = torch.randperm(len(Xt), device=DEVICE)
         for i in range(0, len(Xt), batch_size):
@@ -124,14 +135,19 @@ def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, max_epochs=25, pati
                                   for i in range(0, len(Xt), 4096)])
             val_loss = ((model(Xv) - yv) ** 2).mean().item()
         history["train"].append(train_loss); history["val"].append(val_loss)
+        history["train_rmse_mV"].append(np.sqrt(train_loss) * norm["y_std"])     # back to mV
+        history["val_rmse_mV"].append(np.sqrt(val_loss) * norm["y_std"])
+        history["lr"].append(optimizer.param_groups[0]["lr"])
         if verbose:
-            print(f"epoch {epoch:2d}  train MSE {train_loss:.4f}  val MSE {val_loss:.4f}")
+            print(f"epoch {epoch:2d}  train MSE {train_loss:.4f}  val MSE {val_loss:.4f}"
+                  f"  val RMSE {history['val_rmse_mV'][-1]:5.1f} mV  lr {history['lr'][-1]:.0e}")
+        scheduler.step(val_loss)                                       # reduce the learning rate on a plateau
         if val_loss < best_loss:                                       # keep the best weights
             best_loss, bad_epochs = val_loss, 0
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
         else:
             bad_epochs += 1
-            if bad_epochs >= patience:                                  # stop when validation stops improving
+            if bad_epochs >= hp["patience"]:                                  # stop when validation stops improving
                 break
     model.load_state_dict(best_state)
     return {"model": model, "norm": norm, "history": history, "config": config}
@@ -178,7 +194,7 @@ md(r"""
 
 **Why this plot?** Before we use the residual as an anomaly score we must trust the model on healthy data.
 - **(a)** Learning curves: does the training converge? Are training and validation loss close (no overfitting)? Where
-  did early stopping stop?
+  did early stopping stop? The grey steps show when the learning rate was reduced.
 - **(b)** Predicted vs. measured cell-mean voltage on the validation packs (never used for the weights). Points on the
   diagonal = perfect prediction. Where are the largest errors?
 - **(c), (d)** One late cycle (90): the 10 measured cells and the CNN prediction (black dashed), for a healthy
@@ -198,7 +214,9 @@ ax.plot(cnn_out["history"]["val"], "o-", ms=3, label="validation packs (early st
 best_epoch = int(np.argmin(cnn_out["history"]["val"]))
 ax.axvline(best_epoch, color="grey", ls=":", label=f"best epoch {best_epoch}")
 ax.set_yscale("log"); ax.set_xlabel("Epoch"); ax.set_ylabel("MSE (standardized target)")
-ax.set_title("(a) Learning curves"); ax.legend(fontsize=8)
+for e in np.where(np.diff(cnn_out["history"]["lr"]) < 0)[0]:
+    ax.axvline(e + 1, color="grey", lw=0.6, alpha=0.6)                # learning rate reduced after this epoch
+ax.set_title("(a) Learning curves (thin grey lines: learning rate halved)"); ax.legend(fontsize=8)
 
 # (b) predicted vs measured, validation packs, coloured by cycle
 ax = axes[0, 1]

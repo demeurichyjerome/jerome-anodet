@@ -47,7 +47,7 @@ every position of the window:
 **What we do *not* give the CNN:** the cell index (the faulty cell is always cell 1, a shortcut) and the voltages of
 the other cells (the model should describe a healthy cell from the load alone).
 
-**Window length $L = 20$ as a starting value.** The long history is already summarised in $Q$, so the window only has
+**Window length $L$ (`HP["window"]`, start value 20).** The long history is already summarised in $Q$, so the window only has
 to show the short-term dynamics: the current step (about 10 time steps) and the one before, with the relaxation.
 $L$ is a hyper-parameter: we test 10, 20 and 40 later with cross-validation, together with kernel size and depth,
 because the CNN can only use inputs inside its receptive field.
@@ -60,7 +60,7 @@ applied, so we do not use it as a target ($t \ge 1$).
 these special cases as normal. We still score them later.
 """)
 code(r"""
-WINDOW = 20      # starting value, tested later together with kernel size and depth
+WINDOW = HP["window"]   # set in the hyperparameter cell at the top
 T_START = 1      # first target time step (step 0 = rested voltage before the load)
 
 
