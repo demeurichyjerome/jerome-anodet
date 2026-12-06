@@ -1,4 +1,4 @@
-# Battery_1DCNN: steps 1-3b (complete code). Each "# %%" marks one notebook cell.
+# Battery_1DCNN v5: complete code (steps 1-6). Each "# %%" marks one notebook cell.
 # Hyperparameters: see the cell "HP = {...}" near the top.
 
 # %% [markdown]
@@ -70,6 +70,17 @@ HP = {
     "lr_patience": 3,      # ... after this many epochs without improvement (ReduceLROnPlateau)
     # ---- dropout comparison (section 4.3) ----
     "dropout_compare": 0.2,
+    # ---- anomaly score and threshold (section 5) ----
+    "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
+    # ---- hyperparameter search (section 6) ----
+    "run_sweep": True,            # False: skip the search (saves time) and use "chosen_in_our_run"
+    "delta_r_max": 0.020,         # synthetic fault: extra resistance in the last cycle, in Ohm
+    "sweep": [("window", [10, 20, 40]),
+              ("kernel_layers", [(3, 3), (5, 3), (5, 5)]),
+              ("filters", [8, 16, 32])],
+    "smoothing_grid": [1, 3, 5, 10],   # S: moving mean of the score over the last S cycles (1 = none)
+    # result of our run (CPU, seed 42), used when run_sweep = False:
+    "chosen_in_our_run": {"window": 10, "kernel": 5, "layers": 5, "filters": 32, "dropout": 0.0},
 }
 print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
 
@@ -752,3 +763,355 @@ plt.show()
 #   the larger risk for our anomaly detector: a model that is too flexible, or one that is not flexible enough?
 # - We keep the dropout value that gives the lower validation error; the final choice is made together with the other
 #   hyperparameters by detection quality.
+
+# %% [markdown]
+# # 5. From the residual to an anomaly score
+#
+# The CNN gives the voltage of a typical healthy cell. For every cell $c$ we have the residual
+# $r_c(t) = V_c(t) - \hat V(t)$. We turn it into one number per cell and cycle, and one number per pack and cycle:
+#
+# - **One-sided:** a cell with too high resistance is *below* the prediction. A cell above the prediction is not
+#   suspicious for our question, so we keep only $\max(0, -r_c(t))$.
+# - **Cell score** = mean of $\max(0, -r_c(t))$ over the 79 time steps of the cycle, in mV (as the per-cycle averaging
+#   of the N-CMAPSS notebooks 07a/07b).
+# - **Pack score** = the worst cell of the pack (maximum over the 10 cells). The index of that cell is our answer to
+#   question 3 (which cell?). Because every cell gets the same treatment, the score does not depend on the cell
+#   position.
+# - **Threshold** = the `HP["threshold_percentile"]` (99th) percentile of the pack scores of the **healthy validation
+#   packs**. So about 1 % of healthy cycles are above it (the false-alarm rate we accept). The test packs are not used.
+# - **First alarm** = the first cycle in which the pack score is above the threshold.
+
+# %%
+def cell_scores(R):
+    # R: residual (packs, cycles, steps, cells) in mV -> one-sided mean per cell and cycle, (packs, cycles, cells)
+    return np.maximum(0.0, -R).mean(axis=2)
+
+
+def pack_scores(cs):
+    # cs: (packs, cycles, cells) -> pack score (packs, cycles) = worst cell, and the index of that cell
+    return cs.max(axis=2), cs.argmax(axis=2)
+
+
+def first_alarm(score, threshold):
+    # first cycle with score above the threshold, None if there is no alarm
+    above = np.where(score > threshold)[0]
+    return int(above[0]) if len(above) else None
+
+
+score_val, worst_val = pack_scores(cell_scores(R_val))
+score_test, worst_test = pack_scores(cell_scores(R_test))
+threshold = np.percentile(score_val, HP["threshold_percentile"])
+print(f"threshold (P{HP['threshold_percentile']} of the healthy validation packs): {threshold:.2f} mV")
+print()
+print(f"{'test pack':<18s} {'label':>5s} {'first alarm':>12s} {'cycles above':>13s} {'most frequent worst cell':>25s}")
+for i, name in enumerate(names_test):
+    fa = first_alarm(score_test[i], threshold)
+    above = score_test[i] > threshold
+    cell = np.bincount(worst_test[i][above], minlength=n_cells).argmax() + 1 if above.any() else "-"
+    print(f"{name:<18s} {y_test[i]:>5d} {str(fa):>12s} {above.sum():>13d} {str(cell):>25s}")
+
+# %% [markdown]
+# ## Key plot: pack score over the 100 cycles
+#
+# **Why this plot?** This is the plot that answers questions 1 and 2. For every pack we draw the pack score per cycle:
+# healthy validation packs (grey), normal test packs (blue), abnormal test packs (red), and the threshold (black dashed).
+# A good detector keeps the grey and blue curves below the threshold and lifts the red curves above it, as early as
+# possible. Cycles with an early stop are marked with x (the current drops to 0 A there, the prediction can be off).
+
+# %%
+def plot_pack_scores(ax, score_val, score_test, threshold, title):
+    cyc = np.arange(n_cycles)
+    for s in score_val:
+        ax.plot(cyc, s, color="grey", lw=0.8, alpha=0.7)
+    for i, s in enumerate(score_test):
+        ax.plot(cyc, s, color="tab:red" if y_test[i] else "tab:blue", lw=1, alpha=0.8)
+    es = early_stop_mask(I_test, test_packs)
+    ax.plot(np.where(es)[1], score_test[es], "kx", ms=4)
+    ax.axhline(threshold, color="k", ls="--", lw=1)
+    ax.plot([], [], color="grey", label="validation packs (healthy)")
+    ax.plot([], [], color="tab:blue", label="test, normal")
+    ax.plot([], [], color="tab:red", label="test, abnormal")
+    ax.plot([], [], "k--", label=f"threshold (P{HP['threshold_percentile']} validation)")
+    ax.plot([], [], "kx", label="early-stop cycle")
+    ax.set_xlabel("Cycle"); ax.set_ylabel("Pack score [mV]")
+    ax.set_title(title); ax.legend(fontsize=8)
+
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+plot_pack_scores(axes[0], score_val, score_test, threshold, "(a) Pack score per cycle")
+plot_pack_scores(axes[1], score_val, score_test, threshold, "(b) Same, log scale")
+axes[1].set_yscale("log")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# ## Think
+# - From which cycle on are the red curves clearly above the blue and grey ones? Is that earlier or later than in the
+#   raw voltage plot of step 1?
+# - Do normal test packs cross the threshold? In which cycles, and are these early-stop cycles?
+# - Compare the grey (healthy validation) and blue (normal test) curves: are they on the same level? If not, the
+#   normal test packs are not exactly like the training packs (a small domain shift, L10). What does this mean for a
+#   threshold that is set on the validation packs?
+# - Which validation cycles set the threshold: normal ones, or the few early-stop cycles?
+# - The threshold comes from only 2 validation packs (200 cycles). How stable is a 99th percentile from 200 values?
+# - The score jumps from cycle to cycle. What could we do about it (L9: smoothing over time)?
+# - Is the localization right (cell 1 in the abnormal packs)? Remember the model never knew the cell index.
+
+# %% [markdown]
+# # 6. Choosing the hyperparameters without touching the test packs
+#
+# **Problem.** We want to choose window, kernel, depth, filters and smoothing by *detection* quality (L9: a better
+# RMSE is not automatically a better detector). But all train_val packs are healthy, and the test packs must stay
+# untouched until the end, otherwise our results are optimistic (data leakage).
+#
+# **Solution from L12 (physics-informed augmentation).** We build an artificial fault into one random cell of each
+# validation pack, based on the equivalent-circuit model $V = \mathrm{OCV} - I \cdot R$. A faster-aging cell has an
+# extra resistance $\Delta R$ that grows over the cycles:
+#
+# $$V_\text{fault}(t) = V(t) - \Delta R(\text{cycle}) \cdot I(t-1), \qquad \Delta R(\text{cycle}) = \Delta R_\text{max} \cdot \frac{\text{cycle}}{99}$$
+#
+# ($I(t-1)$ because the voltage reacts one time step after the current, plot 2(d).) The fault only changes the
+# *measured* voltage, the CNN prediction stays the same.
+#
+# **Metrics** on the 2 clean (label 0) and the same 2 faulty validation packs (label 1), for every fold:
+# - **AP** (average precision) over all pack-cycles, threshold-free, as in 07a/09a. The fault grows from 0, so early
+#   faulty cycles cannot be detected and AP < 1 even for a perfect method; a random score gives AP ≈ 0.5.
+# - **First alarm** of the faulty packs with the P99 threshold of the clean packs (100 = never).
+#
+# **Smoothing** (05a `moving_mean_backward`): the mean pack score over the last $S$ cycles, only past cycles.
+#
+# **Protocol (09b).** 5-fold CV over the 10 train_val packs. Start from the configuration of the hyperparameter cell,
+# change **one** design choice at a time, keep the value with the best mean AP, then go to the next choice.
+# Dropout was already tested in 4.3 and stays at 0.
+#
+# *Runtime:* about 35 trainings. A few minutes on a Colab GPU, about 15–25 minutes on a CPU. Set
+# `HP["run_sweep"] = False` to skip it.
+
+# %%
+from sklearn.metrics import average_precision_score
+
+
+def inject_fault(V, I, packs, fault_cells, delta_r_max=HP["delta_r_max"]):
+    # copy of V[packs] where cell fault_cells[i] of pack i gets a growing extra resistance
+    Vf = V[packs].copy()
+    I_prev = np.concatenate([np.zeros_like(I[packs][:, :, :1]), I[packs][:, :, :-1]], axis=2)   # I(t-1)
+    delta_r = delta_r_max * np.arange(V.shape[1]) / (V.shape[1] - 1)                          # per cycle
+    for i, cell in enumerate(fault_cells):
+        Vf[i, :, :, cell] -= delta_r[:, None] * I_prev[i]
+    return Vf
+
+
+def moving_mean_backward(score, S):
+    # causal moving mean over the last S cycles along the last axis; S = 1: unchanged
+    if S <= 1:
+        return score
+    c = np.cumsum(np.pad(score, [(0, 0)] * (score.ndim - 1) + [(S, 0)]), axis=-1)
+    n_avail = np.minimum(np.arange(1, score.shape[-1] + 1), S)       # fewer cycles available at the start
+    return (c[..., S:] - c[..., :-S]) / n_avail
+
+
+def evaluate(clean, faulty, S=1):
+    # clean, faulty: pack scores (packs, cycles). Returns AP and mean first alarm of the faulty packs
+    c, f = moving_mean_backward(clean, S), moving_mean_backward(faulty, S)
+    ap = average_precision_score(np.r_[np.zeros(c.size), np.ones(f.size)], np.r_[c.ravel(), f.ravel()])
+    thr = np.percentile(c, HP["threshold_percentile"])
+    alarms = [first_alarm(s, thr) for s in f]
+    return {"AP": ap, "first_alarm": np.mean([n_cycles if a is None else a for a in alarms])}
+
+
+def train_fold(config, fold, seed=SEED):
+    # train on the 8 training packs of a fold, return the model and the clean / faulty validation pack scores
+    tr, va = folds[fold]
+    L = config["window"]
+    Xr_tr, yr_tr = training_rows(cnn_inputs(I_trv, tr, L), cell_targets(V_trv, tr), I_trv, tr)
+    Xr_va, yr_va = training_rows(cnn_inputs(I_trv, va, L), cell_targets(V_trv, va), I_trv, va)
+    out = train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=seed)
+    vhat = cnn_predict(out, I_trv, va)[..., None]
+    fault_cells = np.random.default_rng(SEED + fold).integers(0, n_cells, size=len(va))
+    V_f = inject_fault(V_trv, I_trv, va, fault_cells)
+    clean, _ = pack_scores(cell_scores(cell_targets(V_trv, va) - vhat))
+    faulty, _ = pack_scores(cell_scores(V_f[:, :, T_START:, :] * 1000.0 - vhat))
+    return {"model_out": out, "clean": clean, "faulty": faulty, **evaluate(clean, faulty)}
+
+
+def mean_std(results, key):
+    v = np.array([r[key] for r in results])
+    return v.mean(), v.std()
+
+# %%
+def config_with(config, name, value):
+    c = dict(config)
+    if name == "kernel_layers":
+        c["kernel"], c["layers"] = value
+    else:
+        c[name] = value
+    return c
+
+
+cache, sweep_log = {}, []          # cache: configuration -> results of the 5 folds
+best_config = dict(BASE_CONFIG, dropout=0.0)
+if HP["run_sweep"]:
+    t0 = time.time()
+    for name, values in HP["sweep"]:
+        rows = []
+        for value in values:
+            cfg = config_with(best_config, name, value)
+            key = tuple(sorted(cfg.items()))
+            if key not in cache:                                   # the current best was already trained
+                cache[key] = [train_fold(cfg, f) for f in range(N_FOLDS)]
+            ap, fa = mean_std(cache[key], "AP"), mean_std(cache[key], "first_alarm")
+            rows.append((value, ap, fa, cfg))
+            print(f"{name:>13s} = {str(value):<7s} AP {ap[0]:.3f} ± {ap[1]:.3f}   first alarm {fa[0]:5.1f} ± {fa[1]:4.1f}"
+                  f"   ({time.time() - t0:.0f} s)")
+        best = max(rows, key=lambda r: r[1][0])
+        best_config = best[3]
+        sweep_log.append((name, rows, best[0]))
+        print(f"   -> keep {name} = {best[0]}\n")
+else:
+    best_config = HP["chosen_in_our_run"] or best_config
+    cache[tuple(sorted(best_config.items()))] = [train_fold(best_config, f) for f in range(N_FOLDS)]
+best_results = cache[tuple(sorted(best_config.items()))]
+
+# smoothing: evaluated on the already computed scores of the chosen configuration, no new training
+smooth = {S: [evaluate(r["clean"], r["faulty"], S) for r in best_results] for S in HP["smoothing_grid"]}
+S_BEST = max(HP["smoothing_grid"], key=lambda S: mean_std(smooth[S], "AP")[0])
+print("chosen configuration:", best_config, "| smoothing S =", S_BEST)
+
+# %% [markdown]
+# ## Key plot: effect of each design choice
+#
+# **Why this plot?** As `present_sweep` in 09b: for every design choice the mean AP ± std over the 5 folds (top) and the
+# mean first alarm of the synthetic fault (bottom). Green = the value that was kept. The last column is the smoothing
+# $S$, evaluated on the chosen CNN. Look at the size of the error bars before trusting a difference.
+
+# %%
+panels = [(n, [(str(v), ap, fa) for v, ap, fa, _ in rows], str(kept)) for n, rows, kept in sweep_log]
+panels.append(("smoothing S", [(str(S), mean_std(smooth[S], "AP"), mean_std(smooth[S], "first_alarm"))
+                               for S in HP["smoothing_grid"]], str(S_BEST)))
+fig, axes = plt.subplots(2, len(panels), figsize=(3.6 * len(panels), 6.5), sharey="row", squeeze=False)
+for j, (name, rows, kept) in enumerate(panels):
+    labels = [r[0] for r in rows]
+    colors = ["tab:green" if r[0] == kept else "tab:blue" for r in rows]
+    axes[0, j].bar(labels, [r[1][0] for r in rows], yerr=[r[1][1] for r in rows], color=colors, capsize=4)
+    axes[1, j].bar(labels, [r[2][0] for r in rows], yerr=[r[2][1] for r in rows], color=colors, capsize=4)
+    axes[0, j].set_title(name); axes[1, j].set_xlabel(name)
+axes[0, 0].set_ylabel("AP (synthetic fault)"); axes[1, 0].set_ylabel("First alarm cycle")
+axes[0, 0].set_ylim(max(0.0, min(r[1][0] - r[1][1] for _, rows, _ in panels for r in rows) - 0.05), 1.0)
+plt.suptitle("One change at a time (green = kept), mean ± std over 5 folds")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# ## Think
+# - Which design choice changes the result most? Is any difference larger than the error bars?
+# - Does a longer window help? Compare with the receptive field of the chosen kernel × depth.
+# - Did larger models (more filters, more layers) detect *better*, or only predict better (L9)?
+# - Smoothing: does it raise AP? Does it delay the first alarm, or make it earlier (fewer false alarms allow a lower
+#   threshold)?
+# - Limitation: $\Delta R_\text{max}$ = 20 mΩ was chosen so that the size is similar to the real anomaly seen in the
+#   exploration, which uses a little knowledge of the test data. The real fault also has a capacity effect that the
+#   synthetic one does not have.
+
+# %% [markdown]
+# # 7. Final evaluation on the test packs
+#
+# Only now do we look at the test packs, with the configuration and smoothing $S$ chosen in section 6. For every fold
+# the CNN trained on its 8 packs is applied unchanged to the 10 test packs; the threshold is the P99 of the smoothed
+# scores of its 2 **clean** validation packs. We report mean ± std over the 5 folds:
+# - **AP** over all test pack-cycles (label = pack label), threshold-free.
+# - **Detected abnormal packs** (at least one alarm) and **false-alarm normal packs** (at least one alarm in a normal
+#   pack): the price of the detection.
+# - **First alarm** per abnormal pack, and **localization**: is the worst cell at the first alarm cell 1?
+
+# %%
+final = []
+for fold, r in enumerate(best_results):
+    vhat = cnn_predict(r["model_out"], I_test, test_packs)[..., None]
+    s_raw, worst = pack_scores(cell_scores(Y_test - vhat))
+    s = moving_mean_backward(s_raw, S_BEST)
+    thr = np.percentile(moving_mean_backward(r["clean"], S_BEST), HP["threshold_percentile"])
+    alarms = [first_alarm(si, thr) for si in s]
+    final.append({
+        "score_raw": s_raw, "score": s, "threshold": thr, "alarms": alarms,
+        "AP": average_precision_score(np.repeat(y_test, n_cycles), s.ravel()),
+        "detected": sum(a is not None for a, y in zip(alarms, y_test) if y == 1),
+        "false_alarm_packs": sum(a is not None for a, y in zip(alarms, y_test) if y == 0),
+        "localized": sum(worst[i, a] == 0 for i, a in enumerate(alarms) if y_test[i] == 1 and a is not None)})
+
+for key in ["AP", "detected", "false_alarm_packs", "localized"]:
+    m, sd = mean_std(final, key)
+    print(f"{key:<18s} {m:6.2f} ± {sd:.2f}" + ("   (of 5)" if key != "AP" else ""))
+print()
+print("first alarm cycle per test pack and fold (None = no alarm):")
+for i, name in enumerate(names_test):
+    print(f"  {name:<18s}", [f["alarms"][i] for f in final])
+
+# %% [markdown]
+# ## Key plot: smoothed pack scores of all folds, and the first alarms
+#
+# **Why this plot?** It shows the final answer to questions 1–3 in one figure and how much it depends on the fold
+# (i.e. on which 8 packs the CNN was trained and which 2 packs set the threshold).
+# - **(a)** Smoothed pack score of the 10 test packs for fold 0, with its threshold.
+# - **(b)** First alarm cycle of each test pack in each fold (one dot per fold; dots at "no alarm" mean the pack was
+#   never flagged). Ideal: red dots early, blue dots at "no alarm".
+
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+ax = axes[0]
+for i in range(len(test_packs)):
+    ax.plot(final[0]["score"][i], color="tab:red" if y_test[i] else "tab:blue", lw=1)
+ax.axhline(final[0]["threshold"], color="k", ls="--", lw=1, label="threshold fold 0")
+ax.plot([], [], color="tab:red", label="abnormal"); ax.plot([], [], color="tab:blue", label="normal")
+ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {S_BEST} [mV]")
+ax.set_title("(a) Test packs, fold 0"); ax.legend(fontsize=8)
+
+ax = axes[1]
+rng = np.random.default_rng(SEED)
+for i, name in enumerate(names_test):
+    a = np.array([n_cycles + 5 if f["alarms"][i] is None else f["alarms"][i] for f in final])
+    ax.scatter(a, i + rng.uniform(-0.15, 0.15, len(a)), color="tab:red" if y_test[i] else "tab:blue", s=25)
+ax.axvline(n_cycles, color="grey", lw=0.8)
+ax.set_yticks(range(len(names_test))); ax.set_yticklabels(names_test, fontsize=8)
+ax.set_xticks([0, 20, 40, 60, 80, 100, 105]); ax.set_xticklabels(["0", "20", "40", "60", "80", "100", "no\nalarm"])
+ax.set_xlabel("First alarm cycle"); ax.set_title("(b) First alarm per test pack, one dot per fold")
+plt.tight_layout()
+plt.show()
+
+# %% [markdown]
+# ## Export of the scores for the group
+#
+# All methods of the group save the same arrays, so that one shared script can compare them with the same folds,
+# threshold rule, smoothing and metrics: the **unsmoothed** pack score per test pack and cycle for every fold
+# (shape folds × packs × 100), the clean validation scores per fold, the pack names and the chosen smoothing $S$.
+
+# %%
+os.makedirs("results", exist_ok=True)
+np.savez("results/scores_CNN.npz",
+         test_scores=np.stack([f["score_raw"] for f in final]),        # (folds, test packs, cycles)
+         val_scores=np.stack([r["clean"] for r in best_results]),       # (folds, 2, cycles)
+         test_names=names_test, y_test=y_test, smoothing=S_BEST, config=str(best_config))
+print("saved results/scores_CNN.npz")
+# in Colab: download it with  from google.colab import files; files.download("results/scores_CNN.npz")
+
+# %% [markdown]
+# # 8. Summary and discussion
+#
+# **What we did.** A causal 1D-CNN learns from the current history (current, removed charge, cycle number) the voltage
+# of a healthy cell, trained only on normal packs. The anomaly score is the one-sided residual of each cell, the pack
+# score the worst cell, the threshold the P99 of healthy validation packs. All hyperparameters were chosen with 5-fold
+# CV and a physics-based synthetic fault, without the test packs.
+#
+# **Questions to answer in the presentation (read them off the outputs above):**
+# 1. *Can we tell abnormal from normal packs?* → AP and detected / false-alarm packs in section 7.
+# 2. *How early?* → first alarm cycles in plot 7(b); compare with the exploration (the deviation becomes visible after
+#    about … cycles).
+# 3. *Which cell?* → localization in section 7; the model never saw the cell index.
+#
+# **Critical points**
+# - The threshold rests on only 2 healthy validation packs per fold; the false-alarm rate on new packs can be higher
+#   than 1 %.
+# - The synthetic fault models only extra resistance; its size (20 mΩ) was chosen with some knowledge of the data.
+# - Early-stop cycles (current drops to 0 A) are rare in training, so the prediction there is less reliable.
+# - The CNN predicts one "typical cell"; if *several* cells of a pack aged faster, the reference would shift. The pack
+#   median of the residuals would be a more robust reference (possible improvement).
+# - Results vary between folds (see ± std): with 10 training packs, every conclusion is uncertain.

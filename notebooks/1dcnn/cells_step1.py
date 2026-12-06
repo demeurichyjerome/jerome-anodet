@@ -71,6 +71,17 @@ HP = {
     "lr_patience": 3,      # ... after this many epochs without improvement (ReduceLROnPlateau)
     # ---- dropout comparison (section 4.3) ----
     "dropout_compare": 0.2,
+    # ---- anomaly score and threshold (section 5) ----
+    "threshold_percentile": 99,   # threshold = this percentile of the healthy validation pack scores
+    # ---- hyperparameter search (section 6) ----
+    "run_sweep": True,            # False: skip the search (saves time) and use "chosen_in_our_run"
+    "delta_r_max": 0.020,         # synthetic fault: extra resistance in the last cycle, in Ohm
+    "sweep": [("window", [10, 20, 40]),
+              ("kernel_layers", [(3, 3), (5, 3), (5, 5)]),
+              ("filters", [8, 16, 32])],
+    "smoothing_grid": [1, 3, 5, 10],   # S: moving mean of the score over the last S cycles (1 = none)
+    # result of our run (CPU, seed 42), used when run_sweep = False:
+    "chosen_in_our_run": {"window": 10, "kernel": 5, "layers": 5, "filters": 32, "dropout": 0.0},
 }
 print("receptive field:", 1 + HP["layers"] * (HP["kernel"] - 1), "time steps | window:", HP["window"])
 """)
