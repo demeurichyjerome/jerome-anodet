@@ -176,11 +176,15 @@ plot_experiment(exp_filters, "Experiment 3: number of filters")
 """)
 md(r"""
 **Read the plot:** does the larger model detect better, or only predict better (L9)? If the AP values overlap, the
-smaller model is the safer choice.
+smaller model is the safer choice, unless another number clearly differs.
+
+**Our decision: 16 filters.** The AP of 16 and 32 filters is the same within the error bars, so we take the simpler
+model (rule from 09b), which also trains about 3-4 times faster. 32 filters would give a more stable first alarm over the
+folds (smaller error bar), which we mention as a trade-off in the discussion.
 """)
 code(r"""
 # ===== ENTER BY HAND: best number of filters from the plot above =====
-CHOSEN_FILTERS = 32
+CHOSEN_FILTERS = 16
 """)
 
 code(r"""

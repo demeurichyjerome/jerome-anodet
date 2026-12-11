@@ -61,15 +61,16 @@ ax.legend()
 plt.tight_layout(); save(fig, "step7_margin"); plt.show()
 """)
 md(r"""
-**Read the plot:** take the smallest margin at which the curve is clearly below 1 %. A larger margin means fewer false
-alarms but later alarms.
+**Read the plot:** for each variant take the smallest margin at which its curve is clearly below 1 %. A larger margin
+means fewer false alarms but later alarms. The two variants may get different margins (margin 1.0 = no margin).
 """)
 code(r"""
-# ===== ENTER BY HAND: margin from the plot above =====
-MARGIN = 1.2
+# ===== ENTER BY HAND: one margin per variant from the plot above =====
+MARGIN_ONE = 1.0      # one k:   already at 1.0 clearly below 1 %
+MARGIN_AGE = 1.2      # per age: 1.0 is above 1 %, 1.2 clearly below
 
-k_one = MARGIN * thresholds(cv_scores, per_age=False)
-k_age = MARGIN * thresholds(cv_scores, per_age=True)
+k_one = MARGIN_ONE * thresholds(cv_scores, per_age=False)
+k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
 """)
 
 md(r"""
@@ -81,8 +82,8 @@ md(r"""
 code(r"""
 fig, ax = plt.subplots(figsize=(9, 4))
 ax.plot(cycles, cv_scores.T, color=GREY, lw=0.7, alpha=0.7)
-ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN})")
-ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN})")
+ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
 ax.plot([], [], color=GREY, label="held-out healthy packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
 plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
@@ -174,9 +175,11 @@ results.round(1)
 """)
 
 md(r"""
-## Key plot: normalized test scores and AMOC curve
+## Key plot: test scores against the two thresholds, and AMOC curve
 
-- **(a)** Normalized score (score / k, per age) of the 10 test packs; alarm above 1.
+- **(a)** The same plot as in section 7, now with the 10 test packs (score in mV). The thresholds are the ones frozen in
+  section 7, unchanged. A pack gets its first alarm where its curve first crosses the line. This shows why one k alarms
+  so late: the abnormal packs cross the per-age line early, but the one-k line only late or never.
 - **(b)** AMOC: for every possible threshold, the share of normal test cycles above it (x) and the mean first alarm of
   the abnormal packs (y). Lower left is better. The dot is our operating point (k from the training packs).
 """)
@@ -184,10 +187,11 @@ code(r"""
 fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(test_packs)):
-    ax.plot(cycles, test_scores["CNN, per age"][i], color=ORANGE if y_test[i] else TEAL, lw=1)
-ax.axhline(1, color=DARK, ls="--", label="alarm threshold")
-ax.plot([], [], color=ORANGE, label="abnormal"); ax.plot([], [], color=TEAL, label="normal")
-ax.set_xlabel("cycle"); ax.set_ylabel("score / k (per age)"); ax.set_title("(a) Test packs", loc="left")
+    ax.plot(cycles, test_raw[i], color=ORANGE if y_test[i] else GREY, lw=1, alpha=0.8)
+ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
+ax.plot([], [], color=ORANGE, label="abnormal test packs"); ax.plot([], [], color=GREY, label="normal test packs")
+ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.set_title("(a) Test packs", loc="left")
 ax.legend()
 plot_amoc({n: amoc_curve(s, y_test) for n, s in test_scores.items()},
           {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=[DARK, TEAL], ax=axes[1])
@@ -247,7 +251,7 @@ md(r"""
 code(r"""
 os.makedirs("results", exist_ok=True)
 np.savez("results/scores_model3_CNN.npz", test_raw=test_raw, k_one=k_one, k_age=k_age, cv_scores=cv_scores,
-         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG), margin=MARGIN)
+         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG), margin_one=MARGIN_ONE, margin_age=MARGIN_AGE)
 print("saved results/scores_model3_CNN.npz")
 """)
 
