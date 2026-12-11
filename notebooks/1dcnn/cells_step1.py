@@ -34,6 +34,7 @@ md(r"""
 ## Imports
 """)
 code(r"""
+import glob
 import os
 
 import numpy as np
@@ -77,20 +78,27 @@ Files we need (window = 80 time steps):
 """)
 code(r"""
 # Where are the .npy files? Same places as in the notebooks of Model 0 and 1, checked in this order:
-# 1. on your own computer, 2. uploaded into Colab (Files panel), 3. in Google Drive under My Drive/ANODET/data_array_80
+# 1. on your own computer, 2. uploaded into Colab (Files panel), 3. anywhere in your Google Drive, 4. download
 CANDIDATES = [
     os.path.join("Dataset", "07-Battery_AD", "Data_short_version", "data_array_80"),
     "/content",
     "/content/drive/MyDrive/ANODET/data_array_80",
 ]
 DATA_DIR = next((d for d in CANDIDATES if os.path.exists(os.path.join(d, "I_train_val.npy"))), None)
-if DATA_DIR is None and os.path.exists("/content"):       # in Colab: mount Google Drive for place 3
+if DATA_DIR is None and os.path.exists("/content"):       # in Colab: search your whole Google Drive
     from google.colab import drive
     drive.mount("/content/drive")
-    DATA_DIR = next((d for d in CANDIDATES if os.path.exists(os.path.join(d, "I_train_val.npy"))), None)
+    hits = glob.glob("/content/drive/MyDrive/**/I_train_val.npy", recursive=True)
+    DATA_DIR = os.path.dirname(hits[0]) if hits else None
+if DATA_DIR is None:                                      # last try: download our shared Drive folder
+    import gdown
+    gdown.download_folder("https://drive.google.com/drive/folders/1szHa6KKKOFW9g2nm0vF89uoHcuAS4Vjt",
+                          output="battery_data", quiet=True)
+    hits = glob.glob("battery_data/**/I_train_val.npy", recursive=True)
+    DATA_DIR = os.path.dirname(hits[0]) if hits else None
 if DATA_DIR is None:
     raise FileNotFoundError("Data not found. In Colab: upload the 6 .npy files with the Files panel on the left, "
-                            "or put them in My Drive/ANODET/data_array_80, then run this cell again.")
+                            "or put them anywhere in your Google Drive, then run this cell again.")
 print("Using data from:", DATA_DIR)
 """)
 code(r"""
