@@ -3,7 +3,7 @@
 md(r"""
 # 6. Choosing the hyperparameters without touching the test packs
 
-**Problem.** We want to choose window, kernel, depth, filters and smoothing by *detection* quality (L9: a better
+**Problem.** We want to choose window, kernel, depth and filters by *detection* quality (L9: a better
 RMSE is not automatically a better detector). But all train_val packs are healthy, and the test packs must stay
 untouched until the end, otherwise our results are optimistic (data leakage).
 
@@ -19,9 +19,7 @@ $$V_\text{fault}(t) = V(t) - \Delta R(\text{cycle}) \cdot I(t-1), \qquad \Delta 
 **Metrics** on the 2 clean (label 0) and the same 2 faulty validation packs (label 1), for every fold:
 - **AP** (average precision) over all pack-cycles, threshold-free, as in 07a/09a. The fault grows from 0, so early
   faulty cycles cannot be detected and AP < 1 even for a perfect method; a random score gives AP ≈ 0.5.
-- **First alarm** of the faulty packs with the P99 threshold of the clean packs (100 = never).
-
-**Smoothing** (05a `moving_mean_backward`): the mean pack score over the last $S$ cycles, only past cycles.
+- **First alarm** of the faulty packs with the threshold = highest score of the clean packs (100 = never).
 
 **Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
 After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
@@ -54,20 +52,10 @@ def inject_fault(V, I, packs, fault_cells, delta_r_max=None):
     return Vf
 
 
-def moving_mean_backward(score, S):
-    # causal moving mean over the last S cycles along the last axis; S = 1: unchanged
-    if S <= 1:
-        return score
-    c = np.cumsum(np.pad(score, [(0, 0)] * (score.ndim - 1) + [(S, 0)]), axis=-1)
-    n_avail = np.minimum(np.arange(1, score.shape[-1] + 1), S)       # fewer cycles available at the start
-    return (c[..., S:] - c[..., :-S]) / n_avail
-
-
-def evaluate(clean, faulty, S=1):
-    # clean, faulty: pack scores (packs, cycles). Returns AP and mean first alarm of the faulty packs
-    c, f = moving_mean_backward(clean, S), moving_mean_backward(faulty, S)
+def evaluate(c, f):
+    # c, f: pack scores (packs, cycles) of the clean and faulty validation packs. Returns AP and mean first alarm
     ap = average_precision_score(np.r_[np.zeros(c.size), np.ones(f.size)], np.r_[c.ravel(), f.ravel()])
-    thr = np.percentile(c, HP["threshold_percentile"])
+    thr = c.max()
     alarms = [first_alarm(s, thr) for s in f]
     return {"AP": ap, "first_alarm": np.mean([n_cycles if a is None else a for a in alarms])}
 
@@ -82,9 +70,10 @@ def train_fold(config, fold, seed=SEED):
     vhat = cnn_predict(out, I_trv, va)[..., None]
     fault_cells = np.random.default_rng(SEED + fold).integers(0, n_cells, size=len(va))
     V_f = inject_fault(V_trv, I_trv, va, fault_cells)
-    clean, _ = pack_scores(cell_scores(cell_targets(V_trv, va) - vhat))
-    faulty, _ = pack_scores(cell_scores(V_f[:, :, T_START:, :] * 1000.0 - vhat))
-    return {"model_out": out, "clean": clean, "faulty": faulty, **evaluate(clean, faulty)}
+    cut = early_stop_mask(I_trv, va)
+    clean, _ = pack_scores(cell_scores(cell_targets(V_trv, va) - vhat), cut)
+    faulty, _ = pack_scores(cell_scores(V_f[:, :, T_START:, :] * 1000.0 - vhat), cut)
+    return {"model_out": out, "val_packs": va, "clean": clean, "faulty": faulty, **evaluate(clean, faulty)}
 
 
 def mean_std(results, key):
@@ -188,31 +177,11 @@ code(r"""
 CHOSEN_FILTERS = 32
 """)
 
-md(r"""
-## 6.4 Experiment 4: smoothing over cycles
-
-No new training: we take the 5 trained CNNs of the chosen configuration and only change the post-processing, the
-moving mean of the pack score over the last $S$ cycles. Smoothing removes cycle-to-cycle noise, but an alarm can only
-come after a few high cycles (delay).
-""")
 code(r"""
 FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
                     filters=CHOSEN_FILTERS, dropout=0.0)
 final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
-CANDIDATES = [1, 3, 5, 10]           # <- SET HERE: smoothing windows S to compare (1 = none)
-exp_smooth = {f"S = {S}": [evaluate(r["clean"], r["faulty"], S) for r in final_results] for S in CANDIDATES}
-plot_experiment(exp_smooth, "Experiment 4: smoothing over S cycles")
-""")
-md(r"""
-**Read the plot:** does smoothing raise AP? Does it delay the first alarm, or make it earlier (less noise on healthy
-packs allows a lower threshold)?
-""")
-code(r"""
-# ===== ENTER BY HAND: best smoothing S from the plot above =====
-CHOSEN_S = 5
-
-print("final configuration:", FINAL_CONFIG, "| smoothing S =", CHOSEN_S,
-      "| receptive field:", receptive_field(FINAL_CONFIG))
+print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_field(FINAL_CONFIG))
 """)
 md(r"""
 ## Think

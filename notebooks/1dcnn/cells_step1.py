@@ -34,17 +34,26 @@ md(r"""
 ## Imports
 """)
 code(r"""
-import glob
 import os
 
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 
 # Fix the random seed so that every run gives the same numbers (important for the presentation).
 SEED = 42
 np.random.seed(SEED)
 
-plt.rcParams["figure.dpi"] = 110
+# Colours of our slides and a helper that saves every figure for the presentation (as in Model 0 and 1)
+TEAL, TEAL_LIGHT, ORANGE, DARK, GREY = "#1C8C8C", "#8FD0CF", "#E07A1F", "#18252F", "#5B6770"
+plt.rcParams.update({"figure.dpi": 100, "savefig.dpi": 200, "savefig.bbox": "tight",
+                     "axes.spines.top": False, "axes.spines.right": False})
+FIG_DIR = "figures_model3"
+os.makedirs(FIG_DIR, exist_ok=True)
+
+
+def save(fig, name):
+    fig.savefig(os.path.join(FIG_DIR, name + ".png"))
 
 # All settings are collected in this dictionary. They are set where they are used, in the cells marked
 # "SET HERE" (window: section 3, network and training: section 4, threshold: section 5, experiments: section 6).
@@ -56,8 +65,7 @@ md(r"""
 # 1. Load the data
 
 The arrays were prepared by the course loader (`Dataset07_Battery_data_Loader.ipynb`) and are stored in our shared
-Google Drive folder. We download the folder with `gdown` (pre-installed in Colab). If the download fails (e.g.
-"Network is unreachable"), the cell mounts your Google Drive and searches it for the data instead.
+Google Drive folder. The loading cell is the same as in the notebooks of Model 0 and Model 1.
 
 Files we need (window = 80 time steps):
 
@@ -68,33 +76,22 @@ Files we need (window = 80 time steps):
 | `meta_<split>.npy` | (packs,) | pack names, they contain the label (`normal` / `abnormal`) |
 """)
 code(r"""
-DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1szHa6KKKOFW9g2nm0vF89uoHcuAS4Vjt"
-LOCAL_DIR = "battery_data"   # the folder is downloaded to here
-
-
-def find_data_dir(root):
-    # Search recursively for the folder that contains I_train_val.npy (works whatever the sub-folder is called).
-    hits = glob.glob(os.path.join(root, "**", "I_train_val.npy"), recursive=True)
-    return os.path.dirname(hits[0]) if hits else None
-
-
-DATA_DIR = find_data_dir(LOCAL_DIR)
-if DATA_DIR is None:
-    try:                                             # 1st try: download the shared folder with gdown
-        import gdown
-        gdown.download_folder(DRIVE_FOLDER_URL, output=LOCAL_DIR, quiet=True)
-        DATA_DIR = find_data_dir(LOCAL_DIR)
-    except Exception as e:
-        print("gdown download failed:", type(e).__name__)
-if DATA_DIR is None:                                 # 2nd try: mount your Google Drive and search it
+# Where are the .npy files? Same places as in the notebooks of Model 0 and 1, checked in this order:
+# 1. on your own computer, 2. uploaded into Colab (Files panel), 3. in Google Drive under My Drive/ANODET/data_array_80
+CANDIDATES = [
+    os.path.join("Dataset", "07-Battery_AD", "Data_short_version", "data_array_80"),
+    "/content",
+    "/content/drive/MyDrive/ANODET/data_array_80",
+]
+DATA_DIR = next((d for d in CANDIDATES if os.path.exists(os.path.join(d, "I_train_val.npy"))), None)
+if DATA_DIR is None and os.path.exists("/content"):       # in Colab: mount Google Drive for place 3
     from google.colab import drive
     drive.mount("/content/drive")
-    DATA_DIR = find_data_dir("/content/drive/MyDrive")
+    DATA_DIR = next((d for d in CANDIDATES if os.path.exists(os.path.join(d, "I_train_val.npy"))), None)
 if DATA_DIR is None:
-    raise FileNotFoundError("I_train_val.npy not found. If the data folder is only shared with you, add a shortcut "
-                            "to 'My Drive' (right click on the folder -> Organize -> Add shortcut) and run this cell again.")
-
-print("Data folder:", DATA_DIR)
+    raise FileNotFoundError("Data not found. In Colab: upload the 6 .npy files with the Files panel on the left, "
+                            "or put them in My Drive/ANODET/data_array_80, then run this cell again.")
+print("Using data from:", DATA_DIR)
 """)
 code(r"""
 def load_split(split):
@@ -113,6 +110,7 @@ y_trv = np.array(["abnormal" in str(n) for n in names_trv], dtype=int)
 y_test = np.array(["abnormal" in str(n) for n in names_test], dtype=int)
 
 n_packs, n_cycles, n_steps, n_cells = V_trv.shape
+cycles = np.arange(1, n_cycles + 1)          # cycle numbers 1 ... 100 for plots (as in Model 0/1)
 print("train_val  I:", I_trv.shape, " V:", V_trv.shape, " abnormal packs:", y_trv.sum())
 print("test       I:", I_test.shape, " V:", V_test.shape, " abnormal packs:", y_test.sum())
 print()
@@ -167,7 +165,7 @@ def plot_pack_cycle(ax_i, ax_v, I, V, n_pack, n_cycle, title, highlight=None):
             continue
         ax_v.plot(t, V[n_pack, n_cycle, :, c], color="tab:blue", lw=0.8, alpha=0.6)
     if highlight is not None:
-        ax_v.plot(t, V[n_pack, n_cycle, :, highlight], color="tab:red", lw=1.5, label=f"cell {highlight + 1} (lowest mean)")
+        ax_v.plot(t, V[n_pack, n_cycle, :, highlight], color="tab:red", lw=1.5, label=f"cell {highlight} (lowest mean)")
         ax_v.legend(fontsize=8, loc="lower left")
     ax_v.set_ylabel("Voltage [V]")
     ax_v.set_xlabel("Time step")

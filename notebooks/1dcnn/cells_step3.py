@@ -262,7 +262,7 @@ for ax, (Y, Vh, p_idx, name, letter) in zip(
     for c in range(n_cells):
         if c != worst:
             ax.plot(t_axis, m[:, c], color="tab:blue", lw=0.8, alpha=0.5)
-    ax.plot(t_axis, m[:, worst], color="tab:red", lw=1.5, label=f"cell {worst + 1} (most negative residual)")
+    ax.plot(t_axis, m[:, worst], color="tab:red", lw=1.5, label=f"cell {worst} (most negative residual)")
     ax.plot(t_axis, Vh[p_idx, EXAMPLE_CYCLE], "k--", lw=1.5, label="CNN prediction")
     ax.set_xlabel("Time step"); ax.set_ylabel("Cell voltage [mV]")
     ax.set_title(f"({letter}) {name}, cycle {EXAMPLE_CYCLE}")

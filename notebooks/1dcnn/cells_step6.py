@@ -1,109 +1,231 @@
-# Step 6: final evaluation on the test packs (5 folds), export of the scores, conclusion
+# Step 6: final threshold (one k vs per age, margin read from a plot), test evaluation with the group functions
 
 md(r"""
-# 7. Final evaluation on the test packs
+# 7. Final threshold, frozen before testing
 
-Only now do we look at the test packs, with the configuration and smoothing $S$ entered by hand in section 6. For every fold
-the CNN trained on its 8 packs is applied unchanged to the 10 test packs; the threshold is the P99 of the smoothed
-scores of its 2 **clean** validation packs. We report mean ± std over the 5 folds:
-- **AP** over all test pack-cycles (label = pack label), threshold-free.
-- **Detected abnormal packs** (at least one alarm) and **false-alarm normal packs** (at least one alarm in a normal
-  pack): the price of the detection.
-- **First alarm** per abnormal pack, and **localization**: is the worst cell at the first alarm cell 1?
+We use the same frame as Model 0 and Model 1:
+- **Held-out scores of all 10 training packs.** Each of the 5 folds scores its 2 validation packs with a CNN that never
+  saw them, so after 5 folds every training pack has an honest healthy score per cycle.
+- **Two threshold variants** (as in Model 1):
+  - *one k*: the highest held-out score of all cycles, times a margin;
+  - *per age*: $k(n)$ = the highest held-out score in the sliding window of cycles $n-5 \dots n+4$, times a margin.
+    Healthy scores grow with age, so young cycles get a lower threshold.
+- **Margin** against the noise of a maximum of only a few values (Model 1 per age had 3 false-alarm packs without it).
+- **Normalized score** = score / k, so an alarm is always "normalized score > 1" and the evaluation functions of
+  Model 0/1 can be used unchanged.
+- **Test score** = mean of the 5 fold CNNs (one score per pack and cycle, the same format as Model 0/1).
 """)
 code(r"""
-final = []
-for fold, r in enumerate(final_results):
-    vhat = cnn_predict(r["model_out"], I_test, test_packs)[..., None]
-    s_raw, worst = pack_scores(cell_scores(Y_test - vhat))
-    s = moving_mean_backward(s_raw, CHOSEN_S)
-    thr = np.percentile(moving_mean_backward(r["clean"], CHOSEN_S), HP["threshold_percentile"])
-    alarms = [first_alarm(si, thr) for si in s]
-    final.append({
-        "score_raw": s_raw, "score": s, "threshold": thr, "alarms": alarms,
-        "AP": average_precision_score(np.repeat(y_test, n_cycles), s.ravel()),
-        "detected": sum(a is not None for a, y in zip(alarms, y_test) if y == 1),
-        "false_alarm_packs": sum(a is not None for a, y in zip(alarms, y_test) if y == 0),
-        "localized": sum(worst[i, a] == 0 for i, a in enumerate(alarms) if y_test[i] == 1 and a is not None)})
+HALF = 5                                               # sliding window: cycles n-5 ... n+4 (as in Model 1)
 
-for key in ["AP", "detected", "false_alarm_packs", "localized"]:
-    m, sd = mean_std(final, key)
-    print(f"{key:<18s} {m:6.2f} ± {sd:.2f}" + ("   (of 5)" if key != "AP" else ""))
-print()
-print("first alarm cycle per test pack and fold (None = no alarm):")
-for i, name in enumerate(names_test):
-    print(f"  {name:<18s}", [f["alarms"][i] for f in final])
+
+def window(n):
+    return list(range(max(0, n - HALF), min(n_cycles, n + HALF)))
+
+
+# held-out healthy scores of the 10 training packs, (10, cycles)
+cv_scores = np.zeros((n_packs, n_cycles))
+for r in final_results:
+    cv_scores[r["val_packs"]] = r["clean"]
+
+
+def thresholds(cv, per_age):
+    # k per cycle (cycles,), before the margin
+    if per_age:
+        return np.array([cv[:, window(n)].max() for n in range(n_cycles)])
+    return np.full(n_cycles, cv.max())
 """)
 
 md(r"""
-## Key plot: smoothed pack scores of all folds, and the first alarms
+## Choosing the margin: an honest false-alarm rate
 
-**Why this plot?** It shows the final answer to questions 1–3 in one figure and how much it depends on the fold
-(i.e. on which 8 packs the CNN was trained and which 2 packs set the threshold).
-- **(a)** Smoothed pack score of the 10 test packs for fold 0, with its threshold.
-- **(b)** First alarm cycle of each test pack in each fold (one dot per fold; dots at "no alarm" mean the pack was
-  never flagged). Ideal: red dots early, blue dots at "no alarm".
+How many false alarms would a new healthy pack get? We check it with the held-out scores (leave one pack out): the
+threshold is computed from 9 packs and applied to the 10th, for every pack in turn and for several margins.
+
+## Key plot: false alarms vs. margin
 """)
 code(r"""
-fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+MARGINS = np.round(np.arange(1.0, 2.01, 0.1), 1)
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for per_age, colour, name in [(False, DARK, "one k"), (True, TEAL, "per age")]:
+    fa = []
+    for m in MARGINS:
+        alarms = [(cv_scores[p] > m * thresholds(np.delete(cv_scores, p, axis=0), per_age)).mean()
+                  for p in range(n_packs)]
+        fa.append(100 * np.mean(alarms))
+    ax.plot(MARGINS, fa, "o-", color=colour, label=name)
+ax.axhline(1, color=ORANGE, ls="--", label="1 % false alarms")
+ax.set_xlabel("margin (threshold = margin x highest held-out score)")
+ax.set_ylabel("held-out healthy cycles above k [%]")
+ax.legend()
+plt.tight_layout(); save(fig, "step7_margin"); plt.show()
+""")
+md(r"""
+**Read the plot:** take the smallest margin at which the curve is clearly below 1 %. A larger margin means fewer false
+alarms but later alarms.
+""")
+code(r"""
+# ===== ENTER BY HAND: margin from the plot above =====
+MARGIN = 1.2
+
+k_one = MARGIN * thresholds(cv_scores, per_age=False)
+k_age = MARGIN * thresholds(cv_scores, per_age=True)
+""")
+
+md(r"""
+## Key plot: held-out healthy scores and the two thresholds
+
+**Why this plot?** It shows what the threshold is made of: the held-out scores of the 10 healthy training packs
+(grey), the threshold "one k" and the threshold "per age". Where is the per-age threshold much lower than one k?
+""")
+code(r"""
+fig, ax = plt.subplots(figsize=(9, 4))
+ax.plot(cycles, cv_scores.T, color=GREY, lw=0.7, alpha=0.7)
+ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN})")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN})")
+ax.plot([], [], color=GREY, label="held-out healthy packs")
+ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
+plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
+""")
+
+md(r"""
+# 8. Test: evaluation as in Model 0 and Model 1
+
+Only now are the test packs used, once. The functions below are copied unchanged from the Model 0/1 notebooks:
+confusion matrix per pack (a pack is flagged if any cycle is above k), first alarm per abnormal pack, and the AMOC
+curve (mean first-alarm cycle vs. % of normal test cycles above k).
+""")
+code(r"""
+# test score: mean of the 5 fold CNNs, early-stop cycles = 0
+cut_test = early_stop_mask(I_test, test_packs)
+test_raw = np.mean([pack_scores(cell_scores(Y_test - cnn_predict(r["model_out"], I_test, test_packs)[..., None]),
+                                cut_test)[0] for r in final_results], axis=0)
+test_scores = {"CNN, one k": test_raw / k_one[None, :],          # normalized: alarm if > 1
+               "CNN, per age": test_raw / k_age[None, :]}
+""")
+code(r"""
+# ===== Reusable evaluation functions (copied unchanged from the Model 0 / Model 1 notebooks) =====
+def first_alarms(scores, k):
+    above = scores > k
+    return np.where(above.any(axis=1), above.argmax(axis=1) + 1, scores.shape[1] + 1)
+
+
+def amoc_point(scores, y_true, k):
+    false_alarms = 100 * (scores[y_true == 0] > k).mean()
+    mean_first = first_alarms(scores[y_true == 1], k).mean()
+    return false_alarms, mean_first
+
+
+def amoc_curve(scores, y_true):
+    ks = np.unique(scores)
+    ks = np.r_[ks, ks.max() + 1]
+    points = [amoc_point(scores, y_true, k) for k in ks]
+    curve = pd.DataFrame(points, columns=["false alarms [%]", "mean first alarm"])
+    curve["k"] = ks
+    return curve.sort_values(["false alarms [%]", "mean first alarm"]).reset_index(drop=True)
+
+
+def first_alarm_at(curve, max_false_alarms):
+    return curve.loc[curve["false alarms [%]"] <= max_false_alarms, "mean first alarm"].min()
+
+
+def amoc_summary(scores, y_true, k):
+    curve = amoc_curve(scores, y_true)
+    false_alarms, mean_first = amoc_point(scores, y_true, k)
+    return {"k": round(k, 1),
+            "abnormal packs flagged": int((first_alarms(scores[y_true == 1], k) <= scores.shape[1]).sum()),
+            "false alarms at k [%]": round(false_alarms, 1),
+            "mean first alarm at k": mean_first,
+            "mean first alarm, 0 % false alarms": first_alarm_at(curve, 0),
+            "mean first alarm, <= 1 % false alarms": first_alarm_at(curve, 1)}
+
+
+def plot_amoc(curves, operating_points=None, colours=None, x_max=10, ax=None):
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(6, 4))
+    for i, (label, curve) in enumerate(curves.items()):
+        colour = colours[i] if colours else None
+        best = curve.groupby("false alarms [%]")["mean first alarm"].min().cummin()
+        line, = ax.step(best.index, best.values, where="post", color=colour, label=label)
+        if operating_points and label in operating_points:
+            ax.plot(*operating_points[label], "o", color=line.get_color(), ms=8, mec="k")
+    ax.set_xlim(-0.2, x_max); ax.set_ylim(0, 105)
+    ax.set_xlabel("false alarms: % of normal test cycles above k")
+    ax.set_ylabel("mean first-alarm cycle (abnormal packs)")
+    ax.legend(fontsize=9)
+    return ax
+
+
+def calculate_confusion_matrix(y_true, y_pred):
+    y_true = np.array(y_true); y_pred = np.array(y_pred).astype(int)
+    TP = np.sum((y_true == 1) & (y_pred == 1)); TN = np.sum((y_true == 0) & (y_pred == 0))
+    FP = np.sum((y_true == 0) & (y_pred == 1)); FN = np.sum((y_true == 1) & (y_pred == 0))
+    return TP, TN, FP, FN
+""")
+code(r"""
+rows = []
+for name, s in test_scores.items():
+    TP, TN, FP, FN = calculate_confusion_matrix(y_test, s.max(axis=1) > 1)
+    rows.append({"model": name, "TP": TP, "FN": FN, "FP": FP, "TN": TN,
+                 "first alarm (abnormal packs)": list(first_alarms(s[y_test == 1], 1)),
+                 **{k: v for k, v in amoc_summary(s, y_test, 1).items() if k != "k"}})
+results = pd.DataFrame(rows)
+results.round(1)
+""")
+
+md(r"""
+## Key plot: normalized test scores and AMOC curve
+
+- **(a)** Normalized score (score / k, per age) of the 10 test packs; alarm above 1.
+- **(b)** AMOC: for every possible threshold, the share of normal test cycles above it (x) and the mean first alarm of
+  the abnormal packs (y). Lower left is better. The dot is our operating point (k from the training packs).
+""")
+code(r"""
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(test_packs)):
-    ax.plot(final[0]["score"][i], color="tab:red" if y_test[i] else "tab:blue", lw=1)
-ax.axhline(final[0]["threshold"], color="k", ls="--", lw=1, label="threshold fold 0")
-ax.plot([], [], color="tab:red", label="abnormal"); ax.plot([], [], color="tab:blue", label="normal")
-ax.set_xlabel("Cycle"); ax.set_ylabel(f"Pack score, smoothed over S = {CHOSEN_S} [mV]")
-ax.set_title("(a) Test packs, fold 0"); ax.legend(fontsize=8)
+    ax.plot(cycles, test_scores["CNN, per age"][i], color=ORANGE if y_test[i] else TEAL, lw=1)
+ax.axhline(1, color=DARK, ls="--", label="alarm threshold")
+ax.plot([], [], color=ORANGE, label="abnormal"); ax.plot([], [], color=TEAL, label="normal")
+ax.set_xlabel("cycle"); ax.set_ylabel("score / k (per age)"); ax.set_title("(a) Test packs", loc="left")
+ax.legend()
+plot_amoc({n: amoc_curve(s, y_test) for n, s in test_scores.items()},
+          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=[DARK, TEAL], ax=axes[1])
+axes[1].set_title("(b) AMOC", loc="left")
+plt.tight_layout(); save(fig, "step8_test_amoc"); plt.show()
 
-ax = axes[1]
-rng = np.random.default_rng(SEED)
-for i, name in enumerate(names_test):
-    a = np.array([n_cycles + 5 if f["alarms"][i] is None else f["alarms"][i] for f in final])
-    ax.scatter(a, i + rng.uniform(-0.15, 0.15, len(a)), color="tab:red" if y_test[i] else "tab:blue", s=25)
-ax.axvline(n_cycles, color="grey", lw=0.8)
-ax.set_yticks(range(len(names_test))); ax.set_yticklabels(names_test, fontsize=8)
-ax.set_xticks([0, 20, 40, 60, 80, 100, 105]); ax.set_xticklabels(["0", "20", "40", "60", "80", "100", "no\nalarm"])
-ax.set_xlabel("First alarm cycle"); ax.set_title("(b) First alarm per test pack, one dot per fold")
-plt.tight_layout()
-plt.show()
+# localization: worst cell (0-based) at the first alarm of each abnormal pack
+worst_cell = np.mean([cell_scores(Y_test - cnn_predict(r["model_out"], I_test, test_packs)[..., None])
+                      for r in final_results], axis=0).argmax(axis=2)
+for i in np.where(y_test == 1)[0]:
+    fa = first_alarms(test_scores["CNN, per age"][[i]], 1)[0]
+    print(f"{names_test[i]}: first alarm cycle {fa}, worst cell {worst_cell[i, fa - 1] if fa <= n_cycles else '-'}")
 """)
 
 md(r"""
-## Export of the scores for the group
-
-All methods of the group save the same arrays, so that one shared script can compare them with the same folds,
-threshold rule, smoothing and metrics: the **unsmoothed** pack score per test pack and cycle for every fold
-(shape folds × packs × 100), the clean validation scores per fold, the pack names and the chosen smoothing $S$.
+## Export for the group comparison
 """)
 code(r"""
 os.makedirs("results", exist_ok=True)
-np.savez("results/scores_CNN.npz",
-         test_scores=np.stack([f["score_raw"] for f in final]),        # (folds, test packs, cycles)
-         val_scores=np.stack([r["clean"] for r in final_results]),       # (folds, 2, cycles)
-         test_names=names_test, y_test=y_test, smoothing=CHOSEN_S, config=str(FINAL_CONFIG))
-print("saved results/scores_CNN.npz")
-# in Colab: download it with  from google.colab import files; files.download("results/scores_CNN.npz")
+np.savez("results/scores_model3_CNN.npz", test_raw=test_raw, k_one=k_one, k_age=k_age, cv_scores=cv_scores,
+         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG), margin=MARGIN)
+print("saved results/scores_model3_CNN.npz")
 """)
 
 md(r"""
-# 8. Summary and discussion
+# 9. Summary and discussion
 
-**What we did.** A causal 1D-CNN learns from the current history (current, removed charge, cycle number) the voltage
-of a healthy cell, trained only on normal packs. The anomaly score is the one-sided residual of each cell, the pack
-score the worst cell, the threshold the P99 of healthy validation packs. All hyperparameters were chosen with 5-fold
-CV and a physics-based synthetic fault, without the test packs.
+**Roadmap question of Model 3:** does modelling the load from the current (CNN) beat dividing by it (gap per ampere,
+Model 1)? Compare the AMOC numbers above with Model 1 ("gap per ampere only, per age").
 
-**Questions to answer in the presentation (read them off the outputs above):**
-1. *Can we tell abnormal from normal packs?* → AP and detected / false-alarm packs in section 7.
-2. *How early?* → first alarm cycles in plot 7(b); compare with the exploration (the deviation becomes visible after
-   about … cycles).
-3. *Which cell?* → localization in section 7; the model never saw the cell index.
-
-**Critical points**
-- The threshold rests on only 2 healthy validation packs per fold; the false-alarm rate on new packs can be higher
-  than 1 %.
-- The synthetic fault models only extra resistance; its size (20 mΩ) was chosen with some knowledge of the data.
-- Early-stop cycles (current drops to 0 A) are rare in training, so the prediction there is less reliable.
-- The CNN predicts one "typical cell"; if *several* cells of a pack aged faster, the reference would shift. The pack
-  median of the residuals would be a more robust reference (possible improvement).
-- Results vary between folds (see ± std): with 10 training packs, every conclusion is uncertain.
+**What to say about the method**
+- All 10 cells of a pack get the same input, so the CNN predicts the same voltage for all of them. Inside a pack the
+  ranking of the cells is therefore the same as the ranking of the raw voltages. What the CNN adds over Model 0/1 is
+  an **absolute** reference: how low a healthy cell may be at this current, charge and age. This also explains why
+  normal test packs score higher than the training packs (small domain shift between packs, L10).
+- The hyperparameters were chosen with a physics-based synthetic fault (L12); its size (20 mΩ) uses a little knowledge
+  of the data, and it models only extra resistance, no capacity loss.
+- The threshold rests on 10 healthy packs only; the margin was chosen with a leave-one-pack-out false-alarm estimate.
+- The test score is the mean of 5 CNNs, the held-out scores come from single CNNs: the mean is a little smoother, so
+  the real false-alarm rate on the test packs can be slightly lower than estimated.
 """)
