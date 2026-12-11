@@ -1,4 +1,4 @@
-# Battery_1DCNN v10 (Model 3): complete code. Each "# %%" marks one notebook cell.
+# Battery_1DCNN v11 (Model 3): complete code. Each "# %%" marks one notebook cell.
 
 # %% [markdown]
 # # Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN
@@ -1007,9 +1007,15 @@ plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
 # **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
 # field is longer than the window, the extra reach only sees the "at rest" padding.
 
+# %% [markdown]
+# **Our decision: kernel 5, 3 layers.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
+# the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
+# the whole window of 10 steps; with 5 layers (receptive field 21) the extra reach only sees padding. So we take the
+# simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
+
 # %%
 # ===== ENTER BY HAND: best kernel size and number of layers from the plot above =====
-CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 5
+CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 3
 
 # %% [markdown]
 # ## 6.3 Experiment 3: number of filters

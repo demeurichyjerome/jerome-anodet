@@ -151,9 +151,15 @@ md(r"""
 **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
 field is longer than the window, the extra reach only sees the "at rest" padding.
 """)
+md(r"""
+**Our decision: kernel 5, 3 layers.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
+the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
+the whole window of 10 steps; with 5 layers (receptive field 21) the extra reach only sees padding. So we take the
+simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
+""")
 code(r"""
 # ===== ENTER BY HAND: best kernel size and number of layers from the plot above =====
-CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 5
+CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 3
 """)
 
 md(r"""
