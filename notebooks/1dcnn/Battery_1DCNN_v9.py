@@ -1,4 +1,4 @@
-# Battery_1DCNN v8 (Model 3): complete code. Each "# %%" marks one notebook cell.
+# Battery_1DCNN v9 (Model 3): complete code. Each "# %%" marks one notebook cell.
 # Settings: cells "SET HERE"; values read from plots: cells "ENTER BY HAND".
 
 # %% [markdown]
@@ -1233,6 +1233,44 @@ worst_cell = np.mean([cell_scores(Y_test - cnn_predict(r["model_out"], I_test, t
 for i in np.where(y_test == 1)[0]:
     fa = first_alarms(test_scores["CNN, per age"][[i]], 1)[0]
     print(f"{names_test[i]}: first alarm cycle {fa}, worst cell {worst_cell[i, fa - 1] if fa <= n_cycles else '-'}")
+
+# %% [markdown]
+# ## Summary figure for the slides: ROC/PRC vs. AMOC
+#
+# Same layout as the Model 0 slide. Left: why ROC and PRC cannot rank our variants (per pack every variant is perfect;
+# per cycle the labels are wrong, because we do not know from which cycle a pack is abnormal). Right: the AMOC curve,
+# which measures what we care about: how early, at which false-alarm rate.
+
+# %%
+from sklearn.metrics import roc_auc_score
+
+rows = []
+for name, s in test_scores.items():
+    rows.append({"variant": name,
+                 "AUROC per pack": roc_auc_score(y_test, s.max(axis=1)),
+                 "AUROC per cycle": roc_auc_score(np.repeat(y_test, n_cycles), s.ravel()),
+                 "first alarm at k": first_alarms(s[y_test == 1], 1).mean(),
+                 "first alarm, <= 1 % false alarms": first_alarm_at(amoc_curve(s, y_test), 1)})
+summary = pd.DataFrame(rows).set_index("variant").round(2)
+display(summary)
+
+fig, (ax_t, ax) = plt.subplots(1, 2, figsize=(15, 5.2), gridspec_kw={"width_ratios": [1, 1.4]})
+ax_t.axis("off")
+ax_t.set_title("ROC and PRC cannot rank our variants", loc="left", color=ORANGE, fontsize=14, fontweight="bold")
+table = ax_t.table(cellText=summary.reset_index().values,
+                   colLabels=["variant", "AUROC\nper pack", "AUROC\nper cycle", "first alarm\nat k", "first alarm\n≤ 1 % FA"],
+                   loc="center", cellLoc="center")
+table.auto_set_font_size(False); table.set_fontsize(11); table.scale(1, 2.2)
+plot_amoc({n: amoc_curve(s, y_test) for n, s in test_scores.items()},
+          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=[GREY, TEAL], ax=ax)
+ax.plot([], [], "o", color=DARK, label="operating point (k from cross-validation)")
+ax.legend(fontsize=10)
+ax.set_title("AMOC: earliness vs false alarms (Model 3: 1D-CNN)", fontweight="bold")
+plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
+
+# %% [markdown]
+# **Read it like the Model 0 slide:** per pack every variant gets AUROC = 1, so ROC cannot rank them. The AMOC curve
+# shows the difference: lower left is better; the dot is where we really operate (k from the training packs).
 
 # %% [markdown]
 # ## Export for the group comparison
