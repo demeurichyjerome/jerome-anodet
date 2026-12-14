@@ -11,13 +11,13 @@ network can. We use the causal 1D-CNN of notebook 09a:
   in the window, with far fewer parameters than a dense network on all positions.
 - **Causal:** padding only on the left, so the output at position $t$ depends only on inputs up to $t$. Physically
   right: the voltage cannot depend on future current.
-- **Receptive field** of $n$ layers with kernel size $k$ (no dilation): $\mathrm{RF} = 1 + n\,(k-1)$. Inputs older than
+- **Receptive field** (L9) of $d$ conv layers (depth) with kernel size $k$ (no dilation): $R = 1 + d\,(k-1)$. Inputs older than
   the receptive field cannot influence the prediction, even if they are in the window.
 - A filter always covers **all three channels**, so it can combine current, charge and age (the interaction
   current × age).
 - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
 
-**Starting configuration** (cell "SET HERE: network architecture" below): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
+**Starting configuration** (cell "SET HERE: network architecture" below): depth $d$ = 3, kernel $k$ = 5, 16 filters, no dropout → $R$ = 13
 time steps. This covers the current
 step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
 cross-validation, **one change at a time** (09b).
@@ -26,8 +26,8 @@ cross-validation, **one change at a time** (09b).
 """)
 code(r"""
 # ===== SET HERE: network architecture =====
-HP["layers"] = 3       # number of causal convolution layers
-HP["kernel"] = 5       # filter length; receptive field = 1 + layers * (kernel - 1)
+HP["depth"] = 3        # d: number of causal convolution layers (depth, L9)
+HP["kernel"] = 5       # k: kernel size = filter length; receptive field R = 1 + d * (k - 1)
 HP["filters"] = 16     # number of filters per layer
 HP["dropout"] = 0.0    # dropout after every convolution (0 = off), tested in section 4.3
 """)
@@ -55,10 +55,10 @@ class CausalConv1d(nn.Conv1d):
 
 
 class CNNRegressor(nn.Module):
-    def __init__(self, n_inputs=3, filters=16, kernel=5, layers=3, dropout=0.0):
+    def __init__(self, n_inputs=3, filters=16, kernel=5, depth=3, dropout=0.0):
         super().__init__()
         blocks, ch = [], n_inputs
-        for _ in range(layers):
+        for _ in range(depth):
             blocks += [CausalConv1d(ch, filters, kernel), nn.ReLU(), nn.Dropout(dropout)]
             ch = filters
         self.convolutions = nn.Sequential(*blocks)
@@ -74,12 +74,12 @@ def count_parameters(model):
 
 
 def receptive_field(config):
-    return 1 + config["layers"] * (config["kernel"] - 1)
+    return 1 + config["depth"] * (config["kernel"] - 1)
 
 
-BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "layers", "filters", "dropout"]}
-print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], layers=BASE_CONFIG["layers"]))
-print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "layers"]})),
+BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "depth", "filters", "dropout"]}
+print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], depth=BASE_CONFIG["depth"]))
+print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "depth"]})),
       "| receptive field:", receptive_field(BASE_CONFIG), "time steps")
 """)
 
@@ -119,7 +119,7 @@ def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, hp=HP, verbose=Fals
     Xt, yt = to_t((Xr_tr - norm["x_mean"]) / norm["x_std"]), to_t((yr_tr - norm["y_mean"]) / norm["y_std"])
     Xv, yv = to_t((Xr_va - norm["x_mean"]) / norm["x_std"]), to_t((yr_va - norm["y_mean"]) / norm["y_std"])
     # ---- model and training loop with early stopping (as in 09a) ----
-    model = CNNRegressor(filters=config["filters"], kernel=config["kernel"], layers=config["layers"],
+    model = CNNRegressor(filters=config["filters"], kernel=config["kernel"], depth=config["depth"],
                          dropout=config["dropout"]).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=hp["lr"])
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=hp["lr_factor"], patience=hp["lr_patience"])

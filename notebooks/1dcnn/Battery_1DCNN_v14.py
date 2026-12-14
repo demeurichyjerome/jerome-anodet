@@ -433,13 +433,13 @@ print(f"    target: cell-mean voltage [mV]  min {yr_train.min():7.1f}   mean {yr
 #   in the window, with far fewer parameters than a dense network on all positions.
 # - **Causal:** padding only on the left, so the output at position $t$ depends only on inputs up to $t$. Physically
 #   right: the voltage cannot depend on future current.
-# - **Receptive field** of $n$ layers with kernel size $k$ (no dilation): $\mathrm{RF} = 1 + n\,(k-1)$. Inputs older than
+# - **Receptive field** (L9) of $d$ conv layers (depth) with kernel size $k$ (no dilation): $R = 1 + d\,(k-1)$. Inputs older than
 #   the receptive field cannot influence the prediction, even if they are in the window.
 # - A filter always covers **all three channels**, so it can combine current, charge and age (the interaction
 #   current × age).
 # - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
 #
-# **Starting configuration** (cell "SET HERE: network architecture" below): 3 layers, kernel 5, 16 filters, no dropout → RF = 13
+# **Starting configuration** (cell "SET HERE: network architecture" below): depth $d$ = 3, kernel $k$ = 5, 16 filters, no dropout → $R$ = 13
 # time steps. This covers the current
 # step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
 # cross-validation, **one change at a time** (09b).
@@ -448,8 +448,8 @@ print(f"    target: cell-mean voltage [mV]  min {yr_train.min():7.1f}   mean {yr
 
 # %%
 # ===== SET HERE: network architecture =====
-HP["layers"] = 3       # number of causal convolution layers
-HP["kernel"] = 5       # filter length; receptive field = 1 + layers * (kernel - 1)
+HP["depth"] = 3        # d: number of causal convolution layers (depth, L9)
+HP["kernel"] = 5       # k: kernel size = filter length; receptive field R = 1 + d * (k - 1)
 HP["filters"] = 16     # number of filters per layer
 HP["dropout"] = 0.0    # dropout after every convolution (0 = off), tested in section 4.3
 
@@ -477,10 +477,10 @@ class CausalConv1d(nn.Conv1d):
 
 
 class CNNRegressor(nn.Module):
-    def __init__(self, n_inputs=3, filters=16, kernel=5, layers=3, dropout=0.0):
+    def __init__(self, n_inputs=3, filters=16, kernel=5, depth=3, dropout=0.0):
         super().__init__()
         blocks, ch = [], n_inputs
-        for _ in range(layers):
+        for _ in range(depth):
             blocks += [CausalConv1d(ch, filters, kernel), nn.ReLU(), nn.Dropout(dropout)]
             ch = filters
         self.convolutions = nn.Sequential(*blocks)
@@ -496,12 +496,12 @@ def count_parameters(model):
 
 
 def receptive_field(config):
-    return 1 + config["layers"] * (config["kernel"] - 1)
+    return 1 + config["depth"] * (config["kernel"] - 1)
 
 
-BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "layers", "filters", "dropout"]}
-print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], layers=BASE_CONFIG["layers"]))
-print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "layers"]})),
+BASE_CONFIG = {k: HP[k] for k in ["window", "kernel", "depth", "filters", "dropout"]}
+print(CNNRegressor(filters=BASE_CONFIG["filters"], kernel=BASE_CONFIG["kernel"], depth=BASE_CONFIG["depth"]))
+print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k] for k in ["filters", "kernel", "depth"]})),
       "| receptive field:", receptive_field(BASE_CONFIG), "time steps")
 
 # %% [markdown]
@@ -540,7 +540,7 @@ def train_cnn(config, Xr_tr, yr_tr, Xr_va, yr_va, seed=SEED, hp=HP, verbose=Fals
     Xt, yt = to_t((Xr_tr - norm["x_mean"]) / norm["x_std"]), to_t((yr_tr - norm["y_mean"]) / norm["y_std"])
     Xv, yv = to_t((Xr_va - norm["x_mean"]) / norm["x_std"]), to_t((yr_va - norm["y_mean"]) / norm["y_std"])
     # ---- model and training loop with early stopping (as in 09a) ----
-    model = CNNRegressor(filters=config["filters"], kernel=config["kernel"], layers=config["layers"],
+    model = CNNRegressor(filters=config["filters"], kernel=config["kernel"], depth=config["depth"],
                          dropout=config["dropout"]).to(DEVICE)
     optimizer = torch.optim.Adam(model.parameters(), lr=hp["lr"])
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=hp["lr_factor"], patience=hp["lr_patience"])
@@ -974,10 +974,10 @@ def plot_experiment(results, title):
 # ## 6.1 Experiment 1: window length $L$
 #
 # How much current history does the CNN need? All other settings as in section 4
-# (kernel, layers, filters of section 4).
+# (kernel size $k$, depth $d$, filters of section 4).
 
 # %%
-CANDIDATES = [10, 20, 40]            # <- SET HERE: window lengths to compare
+CANDIDATES = [5, 10, 20, 40]         # <- SET HERE: window lengths to compare
 exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in CANDIDATES})
 plot_experiment(exp_window, "Experiment 1: window length")
 
@@ -990,30 +990,30 @@ plot_experiment(exp_window, "Experiment 1: window length")
 CHOSEN_WINDOW = 10
 
 # %% [markdown]
-# ## 6.2 Experiment 2: kernel size × number of layers
+# ## 6.2 Experiment 2: kernel size $k$ × depth $d$
 #
-# Together they set the receptive field $1 + n\,(k-1)$: (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+# Together they set the receptive field $R = 1 + d\,(k-1)$ (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
 # The window is the one chosen in experiment 1.
 
 # %%
-CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size, layers) to compare
-exp_kl = run_candidates({f"k={k}, n={n}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, layers=n, dropout=0.0)
-                         for k, n in CANDIDATES})
-plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
+CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
+exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, depth=d, dropout=0.0)
+                         for k, d in CANDIDATES})
+plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 
 # %% [markdown]
 # **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
 # field is longer than the window, the extra reach only sees the "at rest" padding.
 
 # %% [markdown]
-# **Our decision: kernel 5, 3 layers.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
+# **Our decision: k = 5, d = 3.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
 # the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
-# the whole window of 10 steps; with 5 layers (receptive field 21) the extra reach only sees padding. So we take the
+# the whole window of 10 steps; with d = 5 (receptive field 21) the extra reach only sees padding. So we take the
 # simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
 
 # %%
-# ===== ENTER BY HAND: best kernel size and number of layers from the plot above =====
-CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 3
+# ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
+CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
 
 # %% [markdown]
 # ## 6.3 Experiment 3: number of filters
@@ -1023,7 +1023,7 @@ CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 3
 # %%
 CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
-                                                   layers=CHOSEN_LAYERS, filters=f, dropout=0.0)
+                                                   depth=CHOSEN_DEPTH, filters=f, dropout=0.0)
                               for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 
@@ -1040,7 +1040,7 @@ plot_experiment(exp_filters, "Experiment 3: number of filters")
 CHOSEN_FILTERS = 16
 
 # %%
-FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
+FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, depth=CHOSEN_DEPTH,
                     filters=CHOSEN_FILTERS, dropout=0.0)
 final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
 print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_field(FINAL_CONFIG))
@@ -1058,8 +1058,8 @@ print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_fiel
 # %%
 steps = {"start\n(section 4)": BASE_CONFIG,
          f"window {CHOSEN_WINDOW}": dict(BASE_CONFIG, window=CHOSEN_WINDOW),
-         f"kernel {CHOSEN_KERNEL} x\n{CHOSEN_LAYERS} layers": dict(BASE_CONFIG, window=CHOSEN_WINDOW,
-                                                                  kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS),
+         f"k = {CHOSEN_KERNEL},\nd = {CHOSEN_DEPTH}": dict(BASE_CONFIG, window=CHOSEN_WINDOW,
+                                                                  kernel=CHOSEN_KERNEL, depth=CHOSEN_DEPTH),
          f"{CHOSEN_FILTERS} filters": FINAL_CONFIG}
 step_results = run_candidates(steps)                                     # all from the cache
 

@@ -119,10 +119,10 @@ md(r"""
 ## 6.1 Experiment 1: window length $L$
 
 How much current history does the CNN need? All other settings as in section 4
-(kernel, layers, filters of section 4).
+(kernel size $k$, depth $d$, filters of section 4).
 """)
 code(r"""
-CANDIDATES = [10, 20, 40]            # <- SET HERE: window lengths to compare
+CANDIDATES = [5, 10, 20, 40]         # <- SET HERE: window lengths to compare
 exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0) for L in CANDIDATES})
 plot_experiment(exp_window, "Experiment 1: window length")
 """)
@@ -136,30 +136,30 @@ CHOSEN_WINDOW = 10
 """)
 
 md(r"""
-## 6.2 Experiment 2: kernel size × number of layers
+## 6.2 Experiment 2: kernel size $k$ × depth $d$
 
-Together they set the receptive field $1 + n\,(k-1)$: (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+Together they set the receptive field $R = 1 + d\,(k-1)$ (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
 The window is the one chosen in experiment 1.
 """)
 code(r"""
-CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size, layers) to compare
-exp_kl = run_candidates({f"k={k}, n={n}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, layers=n, dropout=0.0)
-                         for k, n in CANDIDATES})
-plot_experiment(exp_kl, "Experiment 2: kernel size x layers")
+CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
+exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, depth=d, dropout=0.0)
+                         for k, d in CANDIDATES})
+plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 """)
 md(r"""
 **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
 field is longer than the window, the extra reach only sees the "at rest" padding.
 """)
 md(r"""
-**Our decision: kernel 5, 3 layers.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
+**Our decision: k = 5, d = 3.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
 the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
-the whole window of 10 steps; with 5 layers (receptive field 21) the extra reach only sees padding. So we take the
+the whole window of 10 steps; with d = 5 (receptive field 21) the extra reach only sees padding. So we take the
 simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
 """)
 code(r"""
-# ===== ENTER BY HAND: best kernel size and number of layers from the plot above =====
-CHOSEN_KERNEL, CHOSEN_LAYERS = 5, 3
+# ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
+CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
 """)
 
 md(r"""
@@ -170,7 +170,7 @@ More filters = more patterns the CNN can learn (capacity), but also more paramet
 code(r"""
 CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
-                                                   layers=CHOSEN_LAYERS, filters=f, dropout=0.0)
+                                                   depth=CHOSEN_DEPTH, filters=f, dropout=0.0)
                               for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 """)
@@ -188,7 +188,7 @@ CHOSEN_FILTERS = 16
 """)
 
 code(r"""
-FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS,
+FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, depth=CHOSEN_DEPTH,
                     filters=CHOSEN_FILTERS, dropout=0.0)
 final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]       # from the cache if already trained
 print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_field(FINAL_CONFIG))
@@ -206,8 +206,8 @@ depend on any threshold, so it only appears in the first-alarm panel.
 code(r"""
 steps = {"start\n(section 4)": BASE_CONFIG,
          f"window {CHOSEN_WINDOW}": dict(BASE_CONFIG, window=CHOSEN_WINDOW),
-         f"kernel {CHOSEN_KERNEL} x\n{CHOSEN_LAYERS} layers": dict(BASE_CONFIG, window=CHOSEN_WINDOW,
-                                                                  kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS),
+         f"k = {CHOSEN_KERNEL},\nd = {CHOSEN_DEPTH}": dict(BASE_CONFIG, window=CHOSEN_WINDOW,
+                                                                  kernel=CHOSEN_KERNEL, depth=CHOSEN_DEPTH),
          f"{CHOSEN_FILTERS} filters": FINAL_CONFIG}
 step_results = run_candidates(steps)                                     # all from the cache
 
