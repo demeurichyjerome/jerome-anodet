@@ -732,7 +732,7 @@ plt.tight_layout(); save(fig, "step5_pack_scores_val"); plt.show()
 # anomaly is seen earlier. We therefore choose with two metrics on the held-out healthy validation packs (5-fold CV):
 # - **validation RMSE** of the voltage prediction in mV (as in NB 09b);
 # - **threshold level**: mean over the cycles of the per-age threshold built from the healthy validation scores (the
-#   same threshold as in section 7, without margin), in mV.
+#   same threshold as in section 7), in mV.
 # 
 # Both: lower = better. **Protocol (NB 09b):** one design choice per experiment; the best value is read from the plot and
 # **entered by hand**; if two values overlap within the error bars, we take the simpler model.
@@ -817,37 +817,38 @@ CHOSEN_WINDOW = 10
 # %% [markdown]
 # ## 6.2 Experiment 2: kernel size k × depth d
 # 
-# Together they set the receptive field (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+# Together they set the receptive field (L9): (3, 1) → 3, (5, 1) → 5, (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+# The candidates are sorted by receptive field; d = 1 (a single conv layer) tests whether depth is needed at all.
 
 # %%
-CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
+CANDIDATES = [(3, 1), (5, 1), (3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
 exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, depth=d, dropout=0.0)
                          for k, d in CANDIDATES})
 plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 
 # %% [markdown]
-# **What we see:** the three designs are practically equal: RMSE 11.1, 11.0 and 10.9 mV, threshold level 19.0, 18.9 and 19.2 mV, all well inside the error bars. A larger receptive field does not help here, because the voltage mainly reacts to the last few current steps. (5, 5) needs about 3 times longer to train. Following the "simplest model that is as good" rule (NB 09b) we keep **k = 5, d = 3** (receptive field 13).
+# **What we see:** a single conv layer is clearly worse: d = 1 gives RMSE 14.4 (k = 3) and 12.9 mV (k = 5) and threshold levels of 22.2 and 21.3 mV. From d = 3 on the designs are practically equal: RMSE 11.1, 11.0 and 10.9 mV, threshold level 19.0, 18.9 and 19.2 mV, all well inside the error bars. So depth helps, but a receptive field larger than 7 does not, because the voltage mainly reacts to the last few current steps. Following the "simplest model that is as good" rule (NB 09b) we take **k = 3, d = 3** (receptive field 7, about 1,750 parameters).
 
 # %%
 # ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
-CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
+CHOSEN_KERNEL, CHOSEN_DEPTH = 3, 3
 
 # %% [markdown]
 # ## 6.3 Experiment 3: number of filters
 
 # %%
-CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
+CANDIDATES = [8, 16, 32, 64]         # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
                                                    depth=CHOSEN_DEPTH, filters=f, dropout=0.0)
                               for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 
 # %% [markdown]
-# **What we see:** 8 filters is clearly worse (RMSE 13.2 mV, threshold level 21.2 mV). 32 filters is the best on both metrics (9.8 ± 1.7 mV and 16.8 ± 1.7 mV) and also has the smallest spread; 16 filters gives 11.0 ± 2.4 mV and 18.9 ± 4.4 mV. The error bars of 16 and 32 overlap, and 32 filters has several times more parameters and trains about 2.5 times longer. We keep **16 filters** as the simpler model, but note that with healthy-only metrics 32 filters would also be a defendable choice.
+# **What we see:** more filters lower the prediction error step by step: RMSE 13.7 (8), 11.1 (16), 10.6 (32) and 9.5 mV (64). The threshold level does not follow all the way: 20.9, 19.0, 18.3 and 18.9 mV. 64 filters predicts healthy packs more precisely, but its highest healthy scores are not lower, so the threshold does not drop any more, and it has about 4 times the parameters of 32 and trains about 1.7 times as long. 32 filters is the best on the threshold level and has a small spread (± 1.4 mV RMSE, ± 2.6 mV threshold). We take **32 filters**.
 
 # %%
 # ===== ENTER BY HAND: best number of filters from the plot above =====
-CHOSEN_FILTERS = 16
+CHOSEN_FILTERS = 32
 
 # %%
 FINAL_CONFIG = dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL, depth=CHOSEN_DEPTH,
@@ -872,8 +873,13 @@ plot_metrics(axes, list(steps), step_results)
 fig.suptitle("Accepted CNN design changes (mean ± std over 5 folds)")
 plt.tight_layout(); save(fig, "step6_design_changes"); plt.show()
 
+# the same as a table (style of NB 06b)
+pd.DataFrame({"val RMSE [mV]": [f"{mean_std(r, 'rmse')[0]:.1f} ± {mean_std(r, 'rmse')[1]:.1f}" for r in step_results.values()],
+              "threshold level [mV]": [f"{mean_std(r, 'thr')[0]:.1f} ± {mean_std(r, 'thr')[1]:.1f}" for r in step_results.values()]},
+             index=[k.replace("\n", " ") for k in step_results])
+
 # %% [markdown]
-# **What we see:** the accepted changes help only a little. From the start configuration to the final CNN the validation RMSE drops from 11.8 to 11.0 mV and the threshold level from 19.8 to 18.9 mV. Changing k, d and the number of filters did not move the result, because the chosen values were already the start values. The CNN was already a reasonable design before tuning.
+# **What we see:** every accepted change helps a little: the validation RMSE goes from 11.8 (start) to 11.0 (window 10), 11.1 (k = 3, d = 3, same error with a smaller model and less spread) and 10.6 mV (32 filters); the threshold level from 19.8 to 18.3 mV. In total about 1 mV lower, inside the fold spread. The start configuration was already a reasonable design; tuning makes the CNN a bit more precise and more stable over the folds, not fundamentally different.
 # 
 # ## 6.5 Robustness over seeds
 # 
@@ -899,7 +905,7 @@ fig.suptitle(f"Final CNN over {len(SEEDS)} seeds (each point: mean over 5 folds)
 plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
 
 # %% [markdown]
-# **What we see:** the three seeds (7, 42, 123) give validation RMSE 11.54, 11.03 and 10.69 mV (mean 11.09 ± 0.35 mV) and threshold level 19.51, 18.87 and 18.02 mV (mean 18.80 ± 0.61 mV). The spread over seeds is much smaller than the spread over folds (± 2.4 and ± 4.4 mV), so the result does not depend on a lucky start of the training.
+# **What we see:** the three seeds (7, 42, 123) give validation RMSE 9.89, 10.59 and 10.14 mV (mean 10.21 ± 0.29 mV) and threshold level 18.76, 18.31 and 18.52 mV (mean 18.53 ± 0.18 mV). The spread over seeds is much smaller than the spread over folds (± 1.4 and ± 2.6 mV), so the result does not depend on a lucky start of the training.
 # 
 # **Limitation:** both metrics only look at healthy data. They assume that a real anomaly gives about the same residual
 # for all candidates; a very flexible model could also "explain away" a faulty cell, which these metrics cannot see.
@@ -909,10 +915,18 @@ plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
 # 
 # Same frame as Model 0 and Model 1. Every training pack gets an honest healthy score from the fold where it was held
 # out. From these 10 packs we build two thresholds:
-# - **one k**: highest held-out score of all cycles × margin;
-# - **per age**: highest held-out score in a sliding window of 10 cycles around cycle n × margin.
+# - **one k**: highest held-out score of all cycles;
+# - **per age**: highest held-out score in a sliding window of 10 cycles around cycle n.
+# 
+# No margin is added: the threshold is exactly the highest score that a healthy pack reached.
 # 
 # An alarm is "score / k > 1". The test score is the mean of the 5 fold CNNs.
+# 
+# **Overlap of the validation data:** the held-out packs used here are the same validation packs that were used in
+# section 6 to choose the CNN (window, k, d, filters) and for early stopping. The threshold is therefore built on data
+# that already influenced the model choice, which can make it slightly too low (optimistic). A clean separation would
+# need nested cross validation (an outer loop that repeats sections 6 and 7 without the held-out pack), which is about
+# 10 times more training and was not done. The untouched test packs in section 8 check whether the threshold holds.
 
 # %%
 HALF = 5                                               # sliding window: cycles n-5 ... n+4 (as in Model 1)
@@ -929,44 +943,27 @@ for r in final_results:
 
 
 def thresholds(cv, per_age):
-    # k per cycle (cycles,), before the margin
+    # k per cycle (cycles,)
     if per_age:
         return np.array([cv[:, window(n)].max() for n in range(n_cycles)])
     return np.full(n_cycles, cv.max())
 
 # %% [markdown]
-# ## Key plot: false alarms vs. margin
+# ## How many false alarms would a new healthy pack get?
 # 
-# How many false alarms would a new healthy pack get? Leave one pack out: the threshold is built from 9 packs and
-# applied to the 10th, for every pack and several margins.
+# Leave one pack out: the threshold is built from 9 packs and applied to the 10th, for every pack. This only uses the
+# held-out scores, nothing is trained again.
 
 # %%
-MARGINS = np.round(np.arange(1.0, 2.01, 0.1), 1)
-fig, ax = plt.subplots(figsize=(7, 3.8))
-for per_age, colour, name in [(False, DARK, "one k"), (True, TEAL, "per age")]:
-    fa = []
-    for m in MARGINS:
-        alarms = [(cv_scores[p] > m * thresholds(np.delete(cv_scores, p, axis=0), per_age)).mean()
-                  for p in range(n_packs)]
-        fa.append(100 * np.mean(alarms))
-    ax.plot(MARGINS, fa, "o-", color=colour, label=name)
-ax.axhline(1, color=ORANGE, ls="--", label="1 % false alarms")
-ax.set_xlabel("margin (threshold = margin x highest held-out score)")
-ax.set_ylabel("held-out healthy cycles above k [%]")
-ax.legend()
-plt.tight_layout(); save(fig, "step7_margin"); plt.show()
+for per_age, name in [(False, "one k"), (True, "per age")]:
+    fa = [(cv_scores[p] > thresholds(np.delete(cv_scores, p, axis=0), per_age)).mean() for p in range(n_packs)]
+    print(f"{name:8s} estimated false alarms on a new healthy pack: {100 * np.mean(fa):.1f} % of cycles")
+
+k_one = thresholds(cv_scores, per_age=False)
+k_age = thresholds(cv_scores, per_age=True)
 
 # %% [markdown]
-# **What we see:** one k is already below 1 % without margin. Per age needs margin 1.2 to get below 1 %.
-# → **margin 1.0 for one k, 1.2 per age** (entered by hand below).
-
-# %%
-# ===== ENTER BY HAND: one margin per variant from the plot above =====
-MARGIN_ONE = 1.0      # one k:   already at 1.0 clearly below 1 %
-MARGIN_AGE = 1.2      # per age: 1.0 is above 1 %, 1.2 clearly below
-
-k_one = MARGIN_ONE * thresholds(cv_scores, per_age=False)
-k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
+# **What we see:** a new healthy pack would get alarms in about 0.3 % of its cycles with one k and about 2.1 % with the per-age threshold. Without a margin the per-age threshold is tight: it follows the healthy scores closely, so a new healthy pack that is a bit noisier than the 9 others crosses it now and then. This is the price for early detection; a margin above 1 would lower this estimate but delay the alarms.
 
 # %% [markdown]
 # ## Key plot: held-out healthy scores and the two thresholds
@@ -974,16 +971,14 @@ k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
 # %%
 fig, ax = plt.subplots(figsize=(9, 4))
 ax.plot(cycles, cv_scores.T, color=GREY, lw=0.7, alpha=0.7)
-ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
-ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
+ax.plot(cycles, k_one, color=DARK, ls="--", label="one k")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label="per age")
 ax.plot([], [], color=GREY, label="held-out healthy packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
 plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
 
 # %% [markdown]
-# **What we see:** up to cycle 50 the healthy scores stay below about 15 mV and the per-age threshold follows them
-# closely. One k is set by a single outlier around cycle 80 and is far too high for young cycles. From cycle 70 the
-# per-age threshold is even higher than one k, where the healthy scores scatter most.
+# **What we see:** up to cycle 50 the healthy scores stay below 17 mV and the per-age threshold follows them (9 to 17 mV). One k is 52.3 mV, set by a single pack around cycle 80, and is far too high for young cycles. From cycle 50 on the healthy scores scatter more and the per-age threshold rises to the same 52 mV at the end of life.
 
 # %% [markdown]
 # # 8. Test: evaluation as in Model 0 and Model 1
@@ -1079,8 +1074,8 @@ fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(test_packs)):
     ax.plot(cycles, test_raw[i], color=ORANGE if y_test[i] else GREY, lw=1, alpha=0.8)
-ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
-ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
+ax.plot(cycles, k_one, color=DARK, ls="--", label="one k")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label="per age")
 ax.plot([], [], color=ORANGE, label="abnormal test packs"); ax.plot([], [], color=GREY, label="normal test packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.set_title("(a) Test packs", loc="left")
 ax.legend()
@@ -1098,11 +1093,9 @@ for i in np.where(y_test == 1)[0]:
 
 # %% [markdown]
 # **What we see**
-# - All 5 abnormal packs are flagged, no normal pack (5 TP, 0 FP) with both thresholds.
-# - Per age the first alarms come at cycles 5–17 (mean about 11); one k only around cycles 60–100, because the
-#   abnormal packs reach the one-k line only late.
-# - (b) The per-age curve is below the one-k curve everywhere: at the same false-alarm rate it alarms earlier
-#   (≤ 1 % false alarms: about 6 vs. 30 cycles).
+# - All 5 abnormal packs are flagged and no normal pack (5 TP, 0 FP) with both thresholds. The highest normal test score reaches 84 % of the per-age threshold.
+# - Per age the first alarms come at cycles 17, 7, 5, 16 and 14 (mean 11.8); one k only at cycles 46 to 79 (mean 60.8), because the abnormal packs reach the one-k line of 52 mV only late (late scores 38 to 55 mV).
+# - (b) The per-age curve is below the one-k curve: at ≤ 1 % false alarms it alarms at cycle 6.6 on average, one k at 29.2.
 # - The worst cell at every first alarm is cell 0, the right one.
 
 # %% [markdown]
@@ -1136,8 +1129,7 @@ ax.set_title("AMOC: earliness vs false alarms (Model 3: 1D-CNN)", fontweight="bo
 plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 
 # %% [markdown]
-# **What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal, so ROC/PRC cannot rank
-# them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
+# **What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal (0.92 and 0.94), so ROC/PRC cannot rank them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
 
 # %% [markdown]
 # ## Export for the group comparison
@@ -1145,19 +1137,18 @@ plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 # %%
 os.makedirs("results", exist_ok=True)
 np.savez("results/scores_model3_CNN.npz", test_raw=test_raw, k_one=k_one, k_age=k_age, cv_scores=cv_scores,
-         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG), margin_one=MARGIN_ONE, margin_age=MARGIN_AGE)
+         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG))
 print("saved results/scores_model3_CNN.npz")
 
 # %% [markdown]
 # # 9. Summary and discussion
 # 
-# - **Result:** with the per-age threshold the CNN flags all 5 abnormal packs and no normal pack, first alarm at about
-#   cycle 11, and always points to the right cell.
-# - **Main message:** the architecture changes made little difference; the gain comes from a threshold that follows the
+# - **Result:** with the per-age threshold (no margin) the CNN flags all 5 abnormal packs and no normal pack, first alarm at about cycle 12, and always points to the right cell. Final CNN: window 10, k = 3, d = 3, 32 filters, chosen with healthy data only.
+# - **Main message:** apart from a too shallow CNN (d = 1) the architecture changes made little difference; the gain comes from a threshold that follows the
 #   healthy aging.
 # - **What the CNN adds** over Model 0/1: an absolute reference, how low a healthy cell may be at this current, charge
-#   and age. Normal test packs score a bit higher than the training packs (small domain shift between packs, L10).
-# - **Limitations:** only 10 healthy packs for the threshold; the hyperparameters were chosen with healthy data only
+#   and age.
+# - **Limitations:** only 10 healthy packs for the threshold; no margin, so a new healthy pack is estimated to get about 2 % false-alarm cycles per age; the same validation packs choose the CNN and set the threshold (no nested CV, see section 7); the hyperparameters were chosen with healthy data only
 #   (no check that a design does not "explain away" a faulty cell); the test score is a mean of 5 CNNs and therefore a
 #   bit smoother than the held-out scores.
 # - **Roadmap question:** compare the AMOC numbers with Model 1 ("gap per ampere, per age").

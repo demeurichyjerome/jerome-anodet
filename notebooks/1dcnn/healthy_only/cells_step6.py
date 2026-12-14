@@ -1,14 +1,22 @@
-# Step 6: final threshold (one k vs per age, margin read from a plot), test evaluation with the group functions
+# Step 6: final threshold (one k vs per age, no margin), test evaluation with the group functions
 
 md(r"""
 # 7. Final threshold, frozen before testing
 
 Same frame as Model 0 and Model 1. Every training pack gets an honest healthy score from the fold where it was held
 out. From these 10 packs we build two thresholds:
-- **one k**: highest held-out score of all cycles × margin;
-- **per age**: highest held-out score in a sliding window of 10 cycles around cycle n × margin.
+- **one k**: highest held-out score of all cycles;
+- **per age**: highest held-out score in a sliding window of 10 cycles around cycle n.
+
+No margin is added: the threshold is exactly the highest score that a healthy pack reached.
 
 An alarm is "score / k > 1". The test score is the mean of the 5 fold CNNs.
+
+**Overlap of the validation data:** the held-out packs used here are the same validation packs that were used in
+section 6 to choose the CNN (window, k, d, filters) and for early stopping. The threshold is therefore built on data
+that already influenced the model choice, which can make it slightly too low (optimistic). A clean separation would
+need nested cross validation (an outer loop that repeats sections 6 and 7 without the held-out pack), which is about
+10 times more training and was not done. The untouched test packs in section 8 check whether the threshold holds.
 """)
 code(r"""
 HALF = 5                                               # sliding window: cycles n-5 ... n+4 (as in Model 1)
@@ -25,45 +33,28 @@ for r in final_results:
 
 
 def thresholds(cv, per_age):
-    # k per cycle (cycles,), before the margin
+    # k per cycle (cycles,)
     if per_age:
         return np.array([cv[:, window(n)].max() for n in range(n_cycles)])
     return np.full(n_cycles, cv.max())
 """)
 
 md(r"""
-## Key plot: false alarms vs. margin
+## How many false alarms would a new healthy pack get?
 
-How many false alarms would a new healthy pack get? Leave one pack out: the threshold is built from 9 packs and
-applied to the 10th, for every pack and several margins.
+Leave one pack out: the threshold is built from 9 packs and applied to the 10th, for every pack. This only uses the
+held-out scores, nothing is trained again.
 """)
 code(r"""
-MARGINS = np.round(np.arange(1.0, 2.01, 0.1), 1)
-fig, ax = plt.subplots(figsize=(7, 3.8))
-for per_age, colour, name in [(False, DARK, "one k"), (True, TEAL, "per age")]:
-    fa = []
-    for m in MARGINS:
-        alarms = [(cv_scores[p] > m * thresholds(np.delete(cv_scores, p, axis=0), per_age)).mean()
-                  for p in range(n_packs)]
-        fa.append(100 * np.mean(alarms))
-    ax.plot(MARGINS, fa, "o-", color=colour, label=name)
-ax.axhline(1, color=ORANGE, ls="--", label="1 % false alarms")
-ax.set_xlabel("margin (threshold = margin x highest held-out score)")
-ax.set_ylabel("held-out healthy cycles above k [%]")
-ax.legend()
-plt.tight_layout(); save(fig, "step7_margin"); plt.show()
+for per_age, name in [(False, "one k"), (True, "per age")]:
+    fa = [(cv_scores[p] > thresholds(np.delete(cv_scores, p, axis=0), per_age)).mean() for p in range(n_packs)]
+    print(f"{name:8s} estimated false alarms on a new healthy pack: {100 * np.mean(fa):.1f} % of cycles")
+
+k_one = thresholds(cv_scores, per_age=False)
+k_age = thresholds(cv_scores, per_age=True)
 """)
 md(r"""
-**What we see:** one k is already below 1 % without margin. Per age needs margin 1.2 to get below 1 %.
-→ **margin 1.0 for one k, 1.2 per age** (entered by hand below).
-""")
-code(r"""
-# ===== ENTER BY HAND: one margin per variant from the plot above =====
-MARGIN_ONE = 1.0      # one k:   already at 1.0 clearly below 1 %
-MARGIN_AGE = 1.2      # per age: 1.0 is above 1 %, 1.2 clearly below
-
-k_one = MARGIN_ONE * thresholds(cv_scores, per_age=False)
-k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
+**What we see:** a new healthy pack would get alarms in about 0.3 % of its cycles with one k and about 2.1 % with the per-age threshold. Without a margin the per-age threshold is tight: it follows the healthy scores closely, so a new healthy pack that is a bit noisier than the 9 others crosses it now and then. This is the price for early detection; a margin above 1 would lower this estimate but delay the alarms.
 """)
 
 md(r"""
@@ -72,16 +63,14 @@ md(r"""
 code(r"""
 fig, ax = plt.subplots(figsize=(9, 4))
 ax.plot(cycles, cv_scores.T, color=GREY, lw=0.7, alpha=0.7)
-ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
-ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
+ax.plot(cycles, k_one, color=DARK, ls="--", label="one k")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label="per age")
 ax.plot([], [], color=GREY, label="held-out healthy packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
 plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
 """)
 md(r"""
-**What we see:** up to cycle 50 the healthy scores stay below about 15 mV and the per-age threshold follows them
-closely. One k is set by a single outlier around cycle 80 and is far too high for young cycles. From cycle 70 the
-per-age threshold is even higher than one k, where the healthy scores scatter most.
+**What we see:** up to cycle 50 the healthy scores stay below 17 mV and the per-age threshold follows them (9 to 17 mV). One k is 52.3 mV, set by a single pack around cycle 80, and is far too high for young cycles. From cycle 50 on the healthy scores scatter more and the per-age threshold rises to the same 52 mV at the end of life.
 """)
 
 md(r"""
@@ -179,8 +168,8 @@ fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(test_packs)):
     ax.plot(cycles, test_raw[i], color=ORANGE if y_test[i] else GREY, lw=1, alpha=0.8)
-ax.plot(cycles, k_one, color=DARK, ls="--", label=f"one k (margin {MARGIN_ONE})")
-ax.plot(cycles, k_age, color=TEAL, lw=2, label=f"per age (margin {MARGIN_AGE})")
+ax.plot(cycles, k_one, color=DARK, ls="--", label="one k")
+ax.plot(cycles, k_age, color=TEAL, lw=2, label="per age")
 ax.plot([], [], color=ORANGE, label="abnormal test packs"); ax.plot([], [], color=GREY, label="normal test packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.set_title("(a) Test packs", loc="left")
 ax.legend()
@@ -198,11 +187,9 @@ for i in np.where(y_test == 1)[0]:
 """)
 md(r"""
 **What we see**
-- All 5 abnormal packs are flagged, no normal pack (5 TP, 0 FP) with both thresholds.
-- Per age the first alarms come at cycles 5–17 (mean about 11); one k only around cycles 60–100, because the
-  abnormal packs reach the one-k line only late.
-- (b) The per-age curve is below the one-k curve everywhere: at the same false-alarm rate it alarms earlier
-  (≤ 1 % false alarms: about 6 vs. 30 cycles).
+- All 5 abnormal packs are flagged and no normal pack (5 TP, 0 FP) with both thresholds. The highest normal test score reaches 84 % of the per-age threshold.
+- Per age the first alarms come at cycles 17, 7, 5, 16 and 14 (mean 11.8); one k only at cycles 46 to 79 (mean 60.8), because the abnormal packs reach the one-k line of 52 mV only late (late scores 38 to 55 mV).
+- (b) The per-age curve is below the one-k curve: at ≤ 1 % false alarms it alarms at cycle 6.6 on average, one k at 29.2.
 - The worst cell at every first alarm is cell 0, the right one.
 """)
 
@@ -237,8 +224,7 @@ ax.set_title("AMOC: earliness vs false alarms (Model 3: 1D-CNN)", fontweight="bo
 plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 """)
 md(r"""
-**What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal, so ROC/PRC cannot rank
-them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
+**What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal (0.92 and 0.94), so ROC/PRC cannot rank them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
 """)
 
 md(r"""
@@ -247,20 +233,19 @@ md(r"""
 code(r"""
 os.makedirs("results", exist_ok=True)
 np.savez("results/scores_model3_CNN.npz", test_raw=test_raw, k_one=k_one, k_age=k_age, cv_scores=cv_scores,
-         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG), margin_one=MARGIN_ONE, margin_age=MARGIN_AGE)
+         test_names=names_test, y_test=y_test, config=str(FINAL_CONFIG))
 print("saved results/scores_model3_CNN.npz")
 """)
 
 md(r"""
 # 9. Summary and discussion
 
-- **Result:** with the per-age threshold the CNN flags all 5 abnormal packs and no normal pack, first alarm at about
-  cycle 11, and always points to the right cell.
-- **Main message:** the architecture changes made little difference; the gain comes from a threshold that follows the
+- **Result:** with the per-age threshold (no margin) the CNN flags all 5 abnormal packs and no normal pack, first alarm at about cycle 12, and always points to the right cell. Final CNN: window 10, k = 3, d = 3, 32 filters, chosen with healthy data only.
+- **Main message:** apart from a too shallow CNN (d = 1) the architecture changes made little difference; the gain comes from a threshold that follows the
   healthy aging.
 - **What the CNN adds** over Model 0/1: an absolute reference, how low a healthy cell may be at this current, charge
-  and age. Normal test packs score a bit higher than the training packs (small domain shift between packs, L10).
-- **Limitations:** only 10 healthy packs for the threshold; the hyperparameters were chosen with healthy data only
+  and age.
+- **Limitations:** only 10 healthy packs for the threshold; no margin, so a new healthy pack is estimated to get about 2 % false-alarm cycles per age; the same validation packs choose the CNN and set the threshold (no nested CV, see section 7); the hyperparameters were chosen with healthy data only
   (no check that a design does not "explain away" a faulty cell); the test score is a mean of 5 CNNs and therefore a
   bit smoother than the held-out scores.
 - **Roadmap question:** compare the AMOC numbers with Model 1 ("gap per ampere, per age").

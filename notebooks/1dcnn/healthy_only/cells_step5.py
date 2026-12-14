@@ -10,7 +10,7 @@ choose the hyperparameters.
 anomaly is seen earlier. We therefore choose with two metrics on the held-out healthy validation packs (5-fold CV):
 - **validation RMSE** of the voltage prediction in mV (as in NB 09b);
 - **threshold level**: mean over the cycles of the per-age threshold built from the healthy validation scores (the
-  same threshold as in section 7, without margin), in mV.
+  same threshold as in section 7), in mV.
 
 Both: lower = better. **Protocol (NB 09b):** one design choice per experiment; the best value is read from the plot and
 **entered by hand**; if two values overlap within the error bars, we take the simpler model.
@@ -97,38 +97,39 @@ CHOSEN_WINDOW = 10
 md(r"""
 ## 6.2 Experiment 2: kernel size k × depth d
 
-Together they set the receptive field (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+Together they set the receptive field (L9): (3, 1) → 3, (5, 1) → 5, (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
+The candidates are sorted by receptive field; d = 1 (a single conv layer) tests whether depth is needed at all.
 """)
 code(r"""
-CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
+CANDIDATES = [(3, 1), (5, 1), (3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
 exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=k, depth=d, dropout=0.0)
                          for k, d in CANDIDATES})
 plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 """)
 md(r"""
-**What we see:** the three designs are practically equal: RMSE 11.1, 11.0 and 10.9 mV, threshold level 19.0, 18.9 and 19.2 mV, all well inside the error bars. A larger receptive field does not help here, because the voltage mainly reacts to the last few current steps. (5, 5) needs about 3 times longer to train. Following the "simplest model that is as good" rule (NB 09b) we keep **k = 5, d = 3** (receptive field 13).
+**What we see:** a single conv layer is clearly worse: d = 1 gives RMSE 14.4 (k = 3) and 12.9 mV (k = 5) and threshold levels of 22.2 and 21.3 mV. From d = 3 on the designs are practically equal: RMSE 11.1, 11.0 and 10.9 mV, threshold level 19.0, 18.9 and 19.2 mV, all well inside the error bars. So depth helps, but a receptive field larger than 7 does not, because the voltage mainly reacts to the last few current steps. Following the "simplest model that is as good" rule (NB 09b) we take **k = 3, d = 3** (receptive field 7, about 1,750 parameters).
 """)
 code(r"""
 # ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
-CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
+CHOSEN_KERNEL, CHOSEN_DEPTH = 3, 3
 """)
 
 md(r"""
 ## 6.3 Experiment 3: number of filters
 """)
 code(r"""
-CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
+CANDIDATES = [8, 16, 32, 64]         # <- SET HERE: numbers of filters to compare
 exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WINDOW, kernel=CHOSEN_KERNEL,
                                                    depth=CHOSEN_DEPTH, filters=f, dropout=0.0)
                               for f in CANDIDATES})
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 """)
 md(r"""
-**What we see:** 8 filters is clearly worse (RMSE 13.2 mV, threshold level 21.2 mV). 32 filters is the best on both metrics (9.8 ± 1.7 mV and 16.8 ± 1.7 mV) and also has the smallest spread; 16 filters gives 11.0 ± 2.4 mV and 18.9 ± 4.4 mV. The error bars of 16 and 32 overlap, and 32 filters has several times more parameters and trains about 2.5 times longer. We keep **16 filters** as the simpler model, but note that with healthy-only metrics 32 filters would also be a defendable choice.
+**What we see:** more filters lower the prediction error step by step: RMSE 13.7 (8), 11.1 (16), 10.6 (32) and 9.5 mV (64). The threshold level does not follow all the way: 20.9, 19.0, 18.3 and 18.9 mV. 64 filters predicts healthy packs more precisely, but its highest healthy scores are not lower, so the threshold does not drop any more, and it has about 4 times the parameters of 32 and trains about 1.7 times as long. 32 filters is the best on the threshold level and has a small spread (± 1.4 mV RMSE, ± 2.6 mV threshold). We take **32 filters**.
 """)
 code(r"""
 # ===== ENTER BY HAND: best number of filters from the plot above =====
-CHOSEN_FILTERS = 16
+CHOSEN_FILTERS = 32
 """)
 
 code(r"""
@@ -153,9 +154,14 @@ fig, axes = plt.subplots(1, 2, figsize=(13, 4))
 plot_metrics(axes, list(steps), step_results)
 fig.suptitle("Accepted CNN design changes (mean ± std over 5 folds)")
 plt.tight_layout(); save(fig, "step6_design_changes"); plt.show()
+
+# the same as a table (style of NB 06b)
+pd.DataFrame({"val RMSE [mV]": [f"{mean_std(r, 'rmse')[0]:.1f} ± {mean_std(r, 'rmse')[1]:.1f}" for r in step_results.values()],
+              "threshold level [mV]": [f"{mean_std(r, 'thr')[0]:.1f} ± {mean_std(r, 'thr')[1]:.1f}" for r in step_results.values()]},
+             index=[k.replace("\n", " ") for k in step_results])
 """)
 md(r"""
-**What we see:** the accepted changes help only a little. From the start configuration to the final CNN the validation RMSE drops from 11.8 to 11.0 mV and the threshold level from 19.8 to 18.9 mV. Changing k, d and the number of filters did not move the result, because the chosen values were already the start values. The CNN was already a reasonable design before tuning.
+**What we see:** every accepted change helps a little: the validation RMSE goes from 11.8 (start) to 11.0 (window 10), 11.1 (k = 3, d = 3, same error with a smaller model and less spread) and 10.6 mV (32 filters); the threshold level from 19.8 to 18.3 mV. In total about 1 mV lower, inside the fold spread. The start configuration was already a reasonable design; tuning makes the CNN a bit more precise and more stable over the folds, not fundamentally different.
 
 ## 6.5 Robustness over seeds
 
@@ -181,7 +187,7 @@ fig.suptitle(f"Final CNN over {len(SEEDS)} seeds (each point: mean over 5 folds)
 plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
 """)
 md(r"""
-**What we see:** the three seeds (7, 42, 123) give validation RMSE 11.54, 11.03 and 10.69 mV (mean 11.09 ± 0.35 mV) and threshold level 19.51, 18.87 and 18.02 mV (mean 18.80 ± 0.61 mV). The spread over seeds is much smaller than the spread over folds (± 2.4 and ± 4.4 mV), so the result does not depend on a lucky start of the training.
+**What we see:** the three seeds (7, 42, 123) give validation RMSE 9.89, 10.59 and 10.14 mV (mean 10.21 ± 0.29 mV) and threshold level 18.76, 18.31 and 18.52 mV (mean 18.53 ± 0.18 mV). The spread over seeds is much smaller than the spread over folds (± 1.4 and ± 2.6 mV), so the result does not depend on a lucky start of the training.
 
 **Limitation:** both metrics only look at healthy data. They assume that a real anomaly gives about the same residual
 for all candidates; a very flexible model could also "explain away" a faulty cell, which these metrics cannot see.
