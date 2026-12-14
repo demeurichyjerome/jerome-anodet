@@ -44,7 +44,7 @@ every position of the window:
 | $Q(t) = \sum_{\tau \le t} I(\tau)$ | removed charge since the start of the cycle (A × time step) | the state of charge: the open-circuit voltage falls as the cell empties (spread inside one colour in 2(c)) |
 | cycle number | 0 … 99 | the age: resistance and capacity change over life (colour order in 2(c)) |
 
-**What we do *not* give the CNN:** the cell index (the faulty cell is always cell 1, a shortcut) and the voltages of
+**What we do *not* give the CNN:** the cell index (the faulty cell is always cell 0, a shortcut) and the voltages of
 the other cells (the model should describe a healthy cell from the load alone).
 
 **Window length $L$ (`HP["window"]`, start value 20).** The long history is already summarised in $Q$, so the window only has

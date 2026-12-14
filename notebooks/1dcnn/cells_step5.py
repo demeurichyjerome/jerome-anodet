@@ -105,11 +105,11 @@ def plot_experiment(results, title):
     fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
     for ax, vals, ylabel in [(axes[0], ap, "AP (synthetic fault), higher = better"),
                              (axes[1], fa, "First alarm cycle, lower = better")]:
-        ax.bar(labels, [v[0] for v in vals], yerr=[v[1] for v in vals], capsize=5, color="tab:blue")
+        ax.errorbar(labels, [v[0] for v in vals], yerr=[v[1] for v in vals], marker="o", capsize=4, color="tab:blue")
         for x, v in enumerate(vals):
-            ax.text(x, v[0], f"{v[0]:.3f}" if vals is ap else f"{v[0]:.1f}", ha="center", va="bottom", fontsize=9)
-        ax.set_ylabel(ylabel)
-    axes[0].set_ylim(max(0.0, min(v[0] - v[1] for v in ap) - 0.05), 1.0)
+            ax.annotate(f"{v[0]:.3f}" if vals is ap else f"{v[0]:.1f}", (x, v[0]), textcoords="offset points",
+                        xytext=(8, 4), fontsize=9)
+        ax.set_ylabel(ylabel); ax.grid(alpha=0.3); ax.set_xmargin(0.15)
     fig.suptitle(f"{title} (mean ± std over 5 folds)")
     plt.tight_layout()
     plt.show()
@@ -194,6 +194,82 @@ final_results = run_candidates({"chosen CNN": FINAL_CONFIG})["chosen CNN"]      
 print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_field(FINAL_CONFIG))
 """)
 md(r"""
+## 6.4 Accepted design changes, step by step
+
+One plot for the slides (style of L10): the result after every accepted change, from the start configuration of section
+4 to the final CNN. All points come from the cache, nothing is trained again.
+
+The last point (right of the red line) does not change the CNN but the **threshold**: instead of one k from the clean
+validation packs, a k per age (maximum in the sliding window of cycles $n-5 \dots n+4$, as in section 7). AP does not
+depend on any threshold, so it only appears in the first-alarm panel.
+""")
+code(r"""
+steps = {"start\n(section 4)": BASE_CONFIG,
+         f"window {CHOSEN_WINDOW}": dict(BASE_CONFIG, window=CHOSEN_WINDOW),
+         f"kernel {CHOSEN_KERNEL} x\n{CHOSEN_LAYERS} layers": dict(BASE_CONFIG, window=CHOSEN_WINDOW,
+                                                                  kernel=CHOSEN_KERNEL, layers=CHOSEN_LAYERS),
+         f"{CHOSEN_FILTERS} filters": FINAL_CONFIG}
+step_results = run_candidates(steps)                                     # all from the cache
+
+
+def first_alarm_per_age(r, half=5):
+    # first alarm of the faulty validation packs with a threshold per cycle from the clean validation packs
+    thr = np.array([r["clean"][:, max(0, n - half):n + half].max() for n in range(n_cycles)])
+    alarms = [first_alarm(s, thr) for s in r["faulty"]]
+    return np.mean([n_cycles if a is None else a for a in alarms])
+
+
+per_age = np.array([first_alarm_per_age(r) for r in final_results])
+print(f"per-age threshold: first alarm {per_age.mean():.1f} ± {per_age.std():.1f}")
+
+labels = list(steps)
+ap = np.array([mean_std(step_results[l], "AP") for l in labels])
+fa = np.array([mean_std(step_results[l], "first_alarm") for l in labels] + [(per_age.mean(), per_age.std())])
+fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+for ax, vals, xl, ylabel in [(axes[0], ap, labels, "AP (synthetic fault), higher = better"),
+                             (axes[1], fa, labels + ["threshold\nper age"], "First alarm cycle, lower = better")]:
+    ax.errorbar(xl, vals[:, 0], yerr=vals[:, 1], marker="o", capsize=4, color="tab:blue")
+    for x, v in enumerate(vals):
+        ax.annotate(f"{v[0]:.3f}" if vals is ap else f"{v[0]:.1f}", (x, v[0]), textcoords="offset points",
+                    xytext=(8, 4), fontsize=9)
+    ax.set_ylabel(ylabel); ax.grid(alpha=0.3); ax.set_xmargin(0.12)
+axes[1].axvline(len(labels) - 0.5, color="red", ls="--")
+axes[1].text(len(labels) - 0.45, fa[:, 0].max(), "threshold", color="red", fontsize=9, va="top")
+fig.suptitle("Accepted CNN design changes (mean ± std over 5 folds)")
+plt.tight_layout(); save(fig, "step6_design_changes"); plt.show()
+""")
+md(r"""
+**Read the plot:** the architecture changes move AP and first alarm only within the error bars. The big step comes from
+the per-age threshold. This is the main message of Model 3: a good model of the healthy cell is needed, but *when* we
+alarm is decided by how the threshold follows the aging.
+
+## 6.5 Robustness over seeds
+
+The lecturer's point in L10: robustness is a valid metric, not only the mean. We train the final CNN with 3 seeds (the
+seed changes the start weights and the batch order; folds and synthetic fault stay the same) and show every seed.
+""")
+code(r"""
+SEEDS = [7, 42, 123]                 # <- SET HERE: seeds to compare (42 = SEED is already in the cache)
+seed_results = {s: final_results if s == SEED else [train_fold(FINAL_CONFIG, f, seed=s) for f in range(N_FOLDS)]
+                for s in SEEDS}
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 3.6))
+for ax, key, ylabel in [(axes[0], "AP", "AP (synthetic fault)"), (axes[1], "first_alarm", "First alarm cycle")]:
+    per_seed = np.array([mean_std(seed_results[s], key)[0] for s in SEEDS])
+    for i, s in enumerate(SEEDS):
+        ax.plot(i, per_seed[i], "o", ms=8, label=f"seed {s}")
+    ax.errorbar(len(SEEDS), per_seed.mean(), yerr=per_seed.std(), fmt="o", color="k", capsize=5, label="mean ± SD")
+    ax.set_xticks(range(len(SEEDS) + 1), [f"seed {s}" for s in SEEDS] + ["mean"])
+    ax.set_ylabel(ylabel); ax.grid(alpha=0.3)
+    print(f"{key:12s}", "  ".join(f"seed {s}: {v:.3f}" for s, v in zip(SEEDS, per_seed)),
+          f"| mean {per_seed.mean():.3f} ± {per_seed.std():.3f}")
+fig.suptitle(f"Final CNN over {len(SEEDS)} seeds (each point: mean over 5 folds)")
+plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
+""")
+md(r"""
+**Read the plot:** if the seeds lie close together compared with the differences between the candidates in 6.1-6.3,
+the choices above do not depend on luck with the start weights.
+
 ## Think
 - Which design choice changed the result most? Was any difference larger than the error bars?
 - Limitation: $\Delta R_\text{max}$ = 20 mΩ was chosen so that the size is similar to the real anomaly seen in the
