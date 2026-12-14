@@ -3,35 +3,15 @@
 md(r"""
 # 6. Choosing the hyperparameters without touching the test packs
 
-**Problem.** We want to choose window, kernel, depth and filters by *detection* quality (L9: a better
-RMSE is not automatically a better detector). But all train_val packs are healthy, and the test packs must stay
-untouched until the end, otherwise our results are optimistic (data leakage).
+**Problem.** We want to choose by detection quality, but all training packs are healthy and the test packs must stay
+untouched.
 
-**Solution from L12 (physics-informed augmentation).** We build an artificial fault into one random cell of each
-validation pack, based on the equivalent-circuit model $V = \mathrm{OCV} - I \cdot R$. A faster-aging cell has an
-extra resistance $\Delta R$ that grows over the cycles:
+**Solution (L12, physics-informed augmentation).** In each validation pack we add an extra, slowly growing resistance
+(0 → 20 mΩ over the 100 cycles) to one random cell. This mimics a faster-aging cell.
 
-$$V_\text{fault}(t) = V(t) - \Delta R(\text{cycle}) \cdot I(t-1), \qquad \Delta R(\text{cycle}) = \Delta R_\text{max} \cdot \frac{\text{cycle}}{99}$$
-
-($I(t-1)$ because the voltage reacts one time step after the current, plot 2(d).) The fault only changes the
-*measured* voltage, the CNN prediction stays the same.
-
-**Metrics** on the 2 clean (label 0) and the same 2 faulty validation packs (label 1), for every fold:
-- **AP** (average precision) over all pack-cycles, threshold-free, as in 07a/09a. The fault grows from 0, so early
-  faulty cycles cannot be detected and AP < 1 even for a perfect method; a random score gives AP ≈ 0.5.
-- **First alarm** of the faulty packs with the threshold = highest score of the clean packs (100 = never).
-
-**Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
-After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
-"ENTER BY HAND"; the next experiment uses it. The candidate values are set at the top of each experiment cell.
-Dropout was already tested in 4.3 and stays at 0.
-
-**How to read the plots.** Top: mean AP ± std over the 5 folds (higher is better). Bottom: mean first alarm of the
-synthetic fault (earlier is better). If two values are within each other's error bars, the difference is not
-reliable; then we take the simpler (smaller, faster) model.
-
-*Runtime:* every candidate = 5 trainings (one per fold), about 2 minutes on a CPU, less on a Colab GPU. Results are
-kept in a cache, so a configuration is never trained twice.
+**Protocol (NB 09b).** 5-fold CV; one design choice per experiment; the best value is read from the plot and
+**entered by hand**. Metrics: **AP** (threshold-free, L9) and the **first alarm** of the faulty packs (threshold =
+highest score of the clean packs). If two values overlap within the error bars, we take the simpler model.
 """)
 code(r"""
 # ===== SET HERE: size of the synthetic fault =====
@@ -116,10 +96,7 @@ def plot_experiment(results, title):
 """)
 
 md(r"""
-## 6.1 Experiment 1: window length $L$
-
-How much current history does the CNN need? All other settings as in section 4
-(kernel size $k$, depth $d$, filters of section 4).
+## 6.1 Experiment 1: window length L
 """)
 code(r"""
 CANDIDATES = [5, 10, 20, 40]         # <- SET HERE: window lengths to compare
@@ -127,8 +104,8 @@ exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0
 plot_experiment(exp_window, "Experiment 1: window length")
 """)
 md(r"""
-**Read the plot:** which window has the highest AP? Is the difference larger than the error bars? A window longer
-than the receptive field (here $1 + 3 \cdot 4 = 13$) cannot help, the oldest positions are never used.
+**What we see:** AP is the same for all windows within the error bars (about 0.89–0.90). L = 10 gives the earliest
+first alarm; L = 5 is slightly worse (too short to see the last current step). → **L = 10**.
 """)
 code(r"""
 # ===== ENTER BY HAND: best window from the plot above =====
@@ -136,10 +113,9 @@ CHOSEN_WINDOW = 10
 """)
 
 md(r"""
-## 6.2 Experiment 2: kernel size $k$ × depth $d$
+## 6.2 Experiment 2: kernel size k × depth d
 
-Together they set the receptive field $R = 1 + d\,(k-1)$ (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
-The window is the one chosen in experiment 1.
+Together they set the receptive field (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
 """)
 code(r"""
 CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
@@ -148,14 +124,9 @@ exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW
 plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 """)
 md(r"""
-**Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
-field is longer than the window, the extra reach only sees the "at rest" padding.
-""")
-md(r"""
-**Our decision: k = 5, d = 3.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
-the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
-the whole window of 10 steps; with d = 5 (receptive field 21) the extra reach only sees padding. So we take the
-simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
+**What we see:** AP is the same within the error bars. (5, 3) gives the earliest first alarm and trains about 4×
+faster than (5, 5); its receptive field of 13 already covers the window of 10, more reach only sees padding.
+→ **k = 5, d = 3**.
 """)
 code(r"""
 # ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
@@ -164,8 +135,6 @@ CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
 
 md(r"""
 ## 6.3 Experiment 3: number of filters
-
-More filters = more patterns the CNN can learn (capacity), but also more parameters.
 """)
 code(r"""
 CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
@@ -175,12 +144,8 @@ exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WI
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 """)
 md(r"""
-**Read the plot:** does the larger model detect better, or only predict better (L9)? If the AP values overlap, the
-smaller model is the safer choice, unless another number clearly differs.
-
-**Our decision: 16 filters.** The AP of 16 and 32 filters is the same within the error bars, so we take the simpler
-model (rule from 09b), which also trains about 3-4 times faster. 32 filters would give a more stable first alarm over the
-folds (smaller error bar), which we mention as a trade-off in the discussion.
+**What we see:** 8 filters are clearly worse. 16 and 32 filters are the same within the error bars; 32 is more stable
+over the folds but slower. → **16 filters** (simpler model, NB 09b).
 """)
 code(r"""
 # ===== ENTER BY HAND: best number of filters from the plot above =====
@@ -196,12 +161,8 @@ print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_fiel
 md(r"""
 ## 6.4 Accepted design changes, step by step
 
-One plot for the slides (style of L10): the result after every accepted change, from the start configuration of section
-4 to the final CNN. All points come from the cache, nothing is trained again.
-
-The last point (right of the red line) does not change the CNN but the **threshold**: instead of one k from the clean
-validation packs, a k per age (maximum in the sliding window of cycles $n-5 \dots n+4$, as in section 7). AP does not
-depend on any threshold, so it only appears in the first-alarm panel.
+The result after every accepted change (style of L10), from the start configuration to the final CNN. The last point
+changes the **threshold** instead of the CNN: a threshold per age instead of one for all cycles.
 """)
 code(r"""
 steps = {"start\n(section 4)": BASE_CONFIG,
@@ -239,14 +200,13 @@ fig.suptitle("Accepted CNN design changes (mean ± std over 5 folds)")
 plt.tight_layout(); save(fig, "step6_design_changes"); plt.show()
 """)
 md(r"""
-**Read the plot:** the architecture changes move AP and first alarm only within the error bars. The big step comes from
-the per-age threshold. This is the main message of Model 3: a good model of the healthy cell is needed, but *when* we
-alarm is decided by how the threshold follows the aging.
+**What we see:** the architecture changes move AP and first alarm only within the error bars. The big step (first
+alarm 63 → 11) comes from the per-age threshold. Section 7 builds this threshold properly.
 
 ## 6.5 Robustness over seeds
 
-The lecturer's point in L10: robustness is a valid metric, not only the mean. We train the final CNN with 3 seeds (the
-seed changes the start weights and the batch order; folds and synthetic fault stay the same) and show every seed.
+L10: robustness is a valid metric, not only the mean. We train the final CNN with 3 seeds (other start weights and
+batch order; same folds and synthetic fault).
 """)
 code(r"""
 SEEDS = [7, 42, 123]                 # <- SET HERE: seeds to compare (42 = SEED is already in the cache)
@@ -267,12 +227,9 @@ fig.suptitle(f"Final CNN over {len(SEEDS)} seeds (each point: mean over 5 folds)
 plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
 """)
 md(r"""
-**Read the plot:** if the seeds lie close together compared with the differences between the candidates in 6.1-6.3,
-the choices above do not depend on luck with the start weights.
+**What we see:** the 3 seeds lie close together (AP 0.900 ± 0.003, about ten times less spread than over the folds).
+The choices above do not depend on luck with the start weights.
 
-## Think
-- Which design choice changed the result most? Was any difference larger than the error bars?
-- Limitation: $\Delta R_\text{max}$ = 20 mΩ was chosen so that the size is similar to the real anomaly seen in the
-  exploration, which uses a little knowledge of the test data. The real fault also has a capacity effect that the
-  synthetic one does not have.
+**Limitation:** the synthetic fault size (20 mΩ) is close to the real anomaly, and it only adds resistance, no
+capacity loss.
 """)

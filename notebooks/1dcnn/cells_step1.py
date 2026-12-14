@@ -1,33 +1,23 @@
 # Step 1: task, imports, data loading, sanity checks, first key plot (why we predict V from I)
 
 md(r"""
-# Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN
+# Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN (Model 3)
 
-**Dataset 7** (AI for Anomaly Detection, ZHAW). Each pack has 10 cells in series. For every pack we have 100 discharge
-cycles; each cycle is cut to 80 time steps of current $I(t)$ (one value per pack, because the cells are in series)
-and 10 cell voltages $V_c(t)$.
+**Dataset 7.** Each pack has 10 cells in series, 100 discharge cycles, 80 time steps per cycle: one pack current and
+10 cell voltages. The 10 training packs are all normal; the test set has 5 normal and 5 abnormal packs, where one cell
+ages faster. Labels exist only per pack.
 
-**Task.** The 10 training packs are all normal. The test set has 5 normal and 5 abnormal packs, where one cell ages
-faster than its neighbours. Labels exist only per pack (no cell label, no cycle label, no onset).
-Because we have no faulty examples for training, this is a **novelty detection** problem (L5):
-learn how a healthy cell reacts to the load, and use the deviation from that as anomaly score.
+**Approach.** We have no faulty examples for training, so this is **novelty detection** (L5). A causal 1D-CNN (L9)
+learns how the voltage of a healthy cell follows the current. A faster-aging cell drops lower than predicted; this
+**regression residual** (L7) is our anomaly score.
 
-**Method: regression residual (L7) with a causal 1D-CNN (L9).** A model learns to predict the cell voltage from the
-current history. On healthy cells the prediction is good. A cell that ages faster has a higher internal resistance,
-so under load its voltage drops more than predicted: the **residual** measured − predicted becomes negative.
-
-**Questions we want to answer**
+**Questions**
 1. Can we tell abnormal from normal packs?
-2. *How early* (in which cycle) does the CNN raise the first alarm, at a fixed false-alarm rate?
+2. How early (which cycle) is the first alarm, at a fixed false-alarm rate?
 3. Which cell is responsible?
 
-## Content
-1. Load the data, check it, and look at what drives the voltage.
-2. Input and target of the regression (window of current history).
-3. The causal 1D-CNN: build and train it on the training packs.
-4. Check the model: learning curves and residuals.
-5. From the residual to an anomaly score per cell, cycle and pack.
-6. Threshold on healthy validation data and evaluation on the test packs.
+**Content:** 1 data · 2 what drives the voltage · 3 CNN input · 4 CNN and training · 5 anomaly score ·
+6 hyperparameters · 7 threshold · 8 test · 9 summary
 """)
 
 md(r"""
@@ -65,16 +55,9 @@ HP = {}
 md(r"""
 # 1. Load the data
 
-The arrays were prepared by the course loader (`Dataset07_Battery_data_Loader.ipynb`) and are stored in our shared
-Google Drive folder. The loading cell is the same as in the notebooks of Model 0 and Model 1.
-
-Files we need (window = 80 time steps):
-
-| file | shape | meaning |
-|---|---|---|
-| `I_<split>.npy` | (packs, cycles, 80) | pack current in A, shared by all cells |
-| `V_<split>.npy` | (packs, cycles, 80, 10) | voltage of each of the 10 cells in V |
-| `meta_<split>.npy` | (packs,) | pack names, they contain the label (`normal` / `abnormal`) |
+We load the arrays prepared by the course loader, with the same loading cell as Model 0 and Model 1.
+`I` is the pack current (packs, cycles, 80), `V` the 10 cell voltages (packs, cycles, 80, 10), `meta` the pack names
+with the label.
 """)
 code(r"""
 # Where are the .npy files? Same places as in the notebooks of Model 0 and 1, checked in this order:
@@ -128,10 +111,9 @@ for n, y in zip(names_test, y_test):
 md(r"""
 ### Sanity checks
 
-Before modelling: are there missing values, and are the value ranges physically plausible?
-A Li-ion cell should stay between about 2.5 V (fully discharged) and 4.2 V (full).
-We also count cycles in which the current drops to 0 A: the tester stops a discharge early when one cell reaches its
-lower voltage limit. These cycles will need special care later (the CNN would see "no load" and predict a high voltage).
+We check for missing values and plausible ranges (a Li-ion cell stays between about 2.5 and 4.2 V), and count the
+cycles where the tester stops the discharge early (current drops to 0 A). These early-stop cycles need special care
+later.
 """)
 code(r"""
 for split, I, V in [("train_val", I_trv, V_trv), ("test", I_test, V_test)]:
@@ -146,20 +128,13 @@ for split, I, V in [("train_val", I_trv, V_trv), ("test", I_test, V_test)]:
 md(r"""
 # 2. What drives the cell voltage?
 
-The CNN will predict the voltage from the current. Before building it we check with two plots that this makes sense,
-and which inputs it needs.
+The CNN will predict the voltage from the current. Before building it we check that this makes sense and which inputs
+it needs.
 
 ## Key plot: one cycle, and voltage vs. current over the whole life of the packs
 
-**Why this plot?**
-- **(a), (b)** One late cycle of a normal training pack and of an abnormal test pack: current on top, the 10 cell
-  voltages below. Does the voltage follow the current steps? Is one cell visibly different?
-- **(c)** Mean voltage of the 10 cells vs. the current at the same time step, for all training packs, coloured by
-  cycle number. If the voltage depended only on the current, all points of one current level would lie on top of each
-  other. A spread with the cycle colour means the model also needs the **age** (cycle number); a spread inside one
-  colour means it needs the **history** within the cycle (removed charge, relaxation after a step).
-- **(d)** How fast does the voltage react to a current step? We correlate the change of current $\Delta I(t)$ with
-  the change of voltage $\Delta V(t+\text{lag})$ for different lags. This tells us how far back the CNN must look.
+(a), (b) one late cycle of a normal and an abnormal pack; (c) mean cell voltage vs. current for all training cycles,
+coloured by cycle; (d) correlation between a current step and the voltage change some steps later.
 """)
 code(r"""
 def plot_pack_cycle(ax_i, ax_v, I, V, n_pack, n_cycle, title, highlight=None):
@@ -224,11 +199,11 @@ plt.tight_layout()
 plt.show()
 """)
 md(r"""
-## Think
-- (a), (b): Does every current step up give a voltage drop? Can you see the abnormal cell in a single raw cycle, or is
-  the difference small compared with the load effect?
-- (c): For one current level, how wide is the spread of the voltage? Is the spread ordered by colour (cycle), so that
-  the CNN needs the cycle number as input? What else could explain the spread inside one colour?
-- (d): At which lag is the correlation strongest? What does that mean for the window length and the causal padding of
-  the CNN (the model may only look at the past)?
+**What we see**
+- The voltage follows every current step. In the abnormal pack one cell (red) drops lower at high current, but the
+  difference is small compared with the load effect, so we need a model of the load.
+- (c) At the same current the voltage spreads widely, ordered by cycle colour: the CNN also needs the **age** and the
+  **state of charge**, not only the current.
+- (d) The voltage reacts exactly **one time step** after a current step (correlation −0.97). The CNN must see the
+  recent past, so it gets a window of current history.
 """)

@@ -1,31 +1,21 @@
 # %% [markdown]
-# # Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN
+# # Detecting accelerated aging in Li-ion battery packs with a causal 1D-CNN (Model 3)
 #
-# **Dataset 7** (AI for Anomaly Detection, ZHAW). Each pack has 10 cells in series. For every pack we have 100 discharge
-# cycles; each cycle is cut to 80 time steps of current $I(t)$ (one value per pack, because the cells are in series)
-# and 10 cell voltages $V_c(t)$.
+# **Dataset 7.** Each pack has 10 cells in series, 100 discharge cycles, 80 time steps per cycle: one pack current and
+# 10 cell voltages. The 10 training packs are all normal; the test set has 5 normal and 5 abnormal packs, where one cell
+# ages faster. Labels exist only per pack.
 #
-# **Task.** The 10 training packs are all normal. The test set has 5 normal and 5 abnormal packs, where one cell ages
-# faster than its neighbours. Labels exist only per pack (no cell label, no cycle label, no onset).
-# Because we have no faulty examples for training, this is a **novelty detection** problem (L5):
-# learn how a healthy cell reacts to the load, and use the deviation from that as anomaly score.
+# **Approach.** We have no faulty examples for training, so this is **novelty detection** (L5). A causal 1D-CNN (L9)
+# learns how the voltage of a healthy cell follows the current. A faster-aging cell drops lower than predicted; this
+# **regression residual** (L7) is our anomaly score.
 #
-# **Method: regression residual (L7) with a causal 1D-CNN (L9).** A model learns to predict the cell voltage from the
-# current history. On healthy cells the prediction is good. A cell that ages faster has a higher internal resistance,
-# so under load its voltage drops more than predicted: the **residual** measured − predicted becomes negative.
-#
-# **Questions we want to answer**
+# **Questions**
 # 1. Can we tell abnormal from normal packs?
-# 2. *How early* (in which cycle) does the CNN raise the first alarm, at a fixed false-alarm rate?
+# 2. How early (which cycle) is the first alarm, at a fixed false-alarm rate?
 # 3. Which cell is responsible?
 #
-# ## Content
-# 1. Load the data, check it, and look at what drives the voltage.
-# 2. Input and target of the regression (window of current history).
-# 3. The causal 1D-CNN: build and train it on the training packs.
-# 4. Check the model: learning curves and residuals.
-# 5. From the residual to an anomaly score per cell, cycle and pack.
-# 6. Threshold on healthy validation data and evaluation on the test packs.
+# **Content:** 1 data · 2 what drives the voltage · 3 CNN input · 4 CNN and training · 5 anomaly score ·
+# 6 hyperparameters · 7 threshold · 8 test · 9 summary
 
 # %% [markdown]
 # ## Imports
@@ -60,16 +50,9 @@ HP = {}
 # %% [markdown]
 # # 1. Load the data
 #
-# The arrays were prepared by the course loader (`Dataset07_Battery_data_Loader.ipynb`) and are stored in our shared
-# Google Drive folder. The loading cell is the same as in the notebooks of Model 0 and Model 1.
-#
-# Files we need (window = 80 time steps):
-#
-# | file | shape | meaning |
-# |---|---|---|
-# | `I_<split>.npy` | (packs, cycles, 80) | pack current in A, shared by all cells |
-# | `V_<split>.npy` | (packs, cycles, 80, 10) | voltage of each of the 10 cells in V |
-# | `meta_<split>.npy` | (packs,) | pack names, they contain the label (`normal` / `abnormal`) |
+# We load the arrays prepared by the course loader, with the same loading cell as Model 0 and Model 1.
+# `I` is the pack current (packs, cycles, 80), `V` the 10 cell voltages (packs, cycles, 80, 10), `meta` the pack names
+# with the label.
 
 # %%
 # Where are the .npy files? Same places as in the notebooks of Model 0 and 1, checked in this order:
@@ -123,10 +106,9 @@ for n, y in zip(names_test, y_test):
 # %% [markdown]
 # ### Sanity checks
 #
-# Before modelling: are there missing values, and are the value ranges physically plausible?
-# A Li-ion cell should stay between about 2.5 V (fully discharged) and 4.2 V (full).
-# We also count cycles in which the current drops to 0 A: the tester stops a discharge early when one cell reaches its
-# lower voltage limit. These cycles will need special care later (the CNN would see "no load" and predict a high voltage).
+# We check for missing values and plausible ranges (a Li-ion cell stays between about 2.5 and 4.2 V), and count the
+# cycles where the tester stops the discharge early (current drops to 0 A). These early-stop cycles need special care
+# later.
 
 # %%
 for split, I, V in [("train_val", I_trv, V_trv), ("test", I_test, V_test)]:
@@ -139,20 +121,13 @@ for split, I, V in [("train_val", I_trv, V_trv), ("test", I_test, V_test)]:
 # %% [markdown]
 # # 2. What drives the cell voltage?
 #
-# The CNN will predict the voltage from the current. Before building it we check with two plots that this makes sense,
-# and which inputs it needs.
+# The CNN will predict the voltage from the current. Before building it we check that this makes sense and which inputs
+# it needs.
 #
 # ## Key plot: one cycle, and voltage vs. current over the whole life of the packs
 #
-# **Why this plot?**
-# - **(a), (b)** One late cycle of a normal training pack and of an abnormal test pack: current on top, the 10 cell
-#   voltages below. Does the voltage follow the current steps? Is one cell visibly different?
-# - **(c)** Mean voltage of the 10 cells vs. the current at the same time step, for all training packs, coloured by
-#   cycle number. If the voltage depended only on the current, all points of one current level would lie on top of each
-#   other. A spread with the cycle colour means the model also needs the **age** (cycle number); a spread inside one
-#   colour means it needs the **history** within the cycle (removed charge, relaxation after a step).
-# - **(d)** How fast does the voltage react to a current step? We correlate the change of current $\Delta I(t)$ with
-#   the change of voltage $\Delta V(t+\text{lag})$ for different lags. This tells us how far back the CNN must look.
+# (a), (b) one late cycle of a normal and an abnormal pack; (c) mean cell voltage vs. current for all training cycles,
+# coloured by cycle; (d) correlation between a current step and the voltage change some steps later.
 
 # %%
 def plot_pack_cycle(ax_i, ax_v, I, V, n_pack, n_cycle, title, highlight=None):
@@ -217,32 +192,25 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Think
-# - (a), (b): Does every current step up give a voltage drop? Can you see the abnormal cell in a single raw cycle, or is
-#   the difference small compared with the load effect?
-# - (c): For one current level, how wide is the spread of the voltage? Is the spread ordered by colour (cycle), so that
-#   the CNN needs the cycle number as input? What else could explain the spread inside one colour?
-# - (d): At which lag is the correlation strongest? What does that mean for the window length and the causal padding of
-#   the CNN (the model may only look at the past)?
+# **What we see**
+# - The voltage follows every current step. In the abnormal pack one cell (red) drops lower at high current, but the
+#   difference is small compared with the load effect, so we need a model of the load.
+# - (c) At the same current the voltage spreads widely, ordered by cycle colour: the CNN also needs the **age** and the
+#   **state of charge**, not only the current.
+# - (d) The voltage reacts exactly **one time step** after a current step (correlation −0.97). The CNN must see the
+#   recent past, so it gets a window of current history.
 
 # %% [markdown]
 # # 3. Input and target of the regression
 #
-# **Idea (L7, regression residual).** We learn a function $f$ that predicts the voltage of a healthy cell at time $t$
-# from what happened before:
-#
-# $$\hat V(t) = f\big(\text{inputs at } t-L+1, \dots, t\big), \qquad r_c(t) = V_c(t) - \hat V(t)$$
-#
-# $L$ is the **window length**. A cell that ages faster has a larger internal resistance, so under load its voltage is
-# lower than predicted and the residual $r_c(t)$ becomes negative.
+# The CNN predicts the voltage of a healthy cell at time t from a window of the last L time steps (L7, regression
+# residual). Measured minus predicted voltage is the residual; it becomes negative for a cell that ages faster.
 #
 # ## 3.1 Train / validation split by pack
 #
-# We split the 10 normal train_val packs into 8 training packs and 2 validation packs. **Always by pack, never by
-# cycle:** cycles of the same pack are very similar, so a cycle split would let the model see almost the same data in
-# training and validation (leakage). The validation packs are used for early stopping of the CNN and later for the
-# threshold. We use the same folds as the rest of the group: `KFold(5, shuffle=True, random_state=42)` over the packs.
-# Here we work with the first fold; the other folds come in the hyper-parameter search.
+# We split the 10 training packs into 8 for training and 2 for validation, always **by pack** (cycles of one pack are
+# too similar, a cycle split would leak). Same folds as the group: `KFold(5, shuffle=True, random_state=42)`. Here we
+# use fold 0; all 5 folds come in section 6.
 
 # %%
 from sklearn.model_selection import KFold
@@ -259,29 +227,15 @@ print("validation packs:", [str(names_trv[p]) for p in val_packs])
 # %% [markdown]
 # ## 3.2 The three input channels
 #
-# Plot 2(c) showed that the current alone does not determine the voltage. We therefore give the CNN three channels at
-# every position of the window:
+# Plot 2(c) showed that the current alone is not enough. At every position of the window the CNN gets:
+# - **current I**: the load and its steps;
+# - **removed charge Q** (running sum of the current in the cycle): the state of charge;
+# - **cycle number**: the age.
 #
-# | channel | meaning | why |
-# |---|---|---|
-# | $I(t)$ | pack current in A | the $I \cdot R$ drop and the reaction to each step (plot 2(d): one step delay) |
-# | $Q(t) = \sum_{\tau \le t} I(\tau)$ | removed charge since the start of the cycle (A × time step) | the state of charge: the open-circuit voltage falls as the cell empties (spread inside one colour in 2(c)) |
-# | cycle number | 0 … 99 | the age: resistance and capacity change over life (colour order in 2(c)) |
+# The CNN does **not** get the cell index (the faulty cell is always cell 0, a shortcut) or the other cells' voltages.
 #
-# **What we do *not* give the CNN:** the cell index (the faulty cell is always cell 0, a shortcut) and the voltages of
-# the other cells (the model should describe a healthy cell from the load alone).
-#
-# **Window length $L$ (`HP["window"]`, start value 20).** The long history is already summarised in $Q$, so the window only has
-# to show the short-term dynamics: the current step (about 10 time steps) and the one before, with the relaxation.
-# $L$ is a hyper-parameter: we test 10, 20 and 40 later with cross-validation, together with kernel size and depth,
-# because the CNN can only use inputs inside its receptive field.
-#
-# **Start of the cycle.** For the first time steps the window reaches back before the cycle. We fill these positions
-# with "at rest": $I = 0$, $Q = 0$, same cycle number. Time step 0 itself is the rested voltage before the current is
-# applied, so we do not use it as a target ($t \ge 1$).
-#
-# **Early-stop cycles** (current drops to 0 A before the end) are removed from training: the model should not learn
-# these special cases as normal. We still score them later.
+# The window length L starts at 20 and is tuned in section 6. Before the start of a cycle the window is filled with
+# "at rest" (I = 0, Q = 0). Early-stop cycles are removed from training, but scored later.
 
 # %%
 # ===== SET HERE: input window =====
@@ -329,15 +283,9 @@ print("early-stop cycles removed from training:", early_stop_mask(I_trv, train_p
 # %% [markdown]
 # ## 3.3 One model for all cells: the target is the cell-mean voltage
 #
-# All 10 cells of a pack get exactly the same input (same current, same $Q$, same cycle). The CNN can therefore only
-# predict *one* voltage per time step, the voltage of a "typical healthy cell". If we trained on all 10 cells, the mean
-# squared error would be
-#
-# $$\frac{1}{10}\sum_{c=1}^{10} \big(V_c - \hat V\big)^2 = \big(\bar V - \hat V\big)^2 + \underbrace{\frac{1}{10}\sum_c (V_c - \bar V)^2}_{\text{does not depend on the model}}$$
-#
-# so it is minimal when $\hat V$ hits the **mean voltage of the cells** $\bar V$. Training on $\bar V$ gives the same
-# model with 10× fewer samples. In the training packs all cells are healthy, so $\bar V$ is a healthy voltage.
-# The residual is computed later for every cell separately.
+# All 10 cells of a pack get the same input, so the CNN can only predict one voltage per time step. Training on all 10
+# cells gives the same model as training on their mean voltage, so we use the mean (10× fewer samples). The residual is
+# then computed for every cell separately.
 
 # %%
 def training_rows(X, Y, I, packs):
@@ -356,14 +304,8 @@ print("validation samples:", Xr_val.shape, yr_val.shape)
 # %% [markdown]
 # ## Key plot: what the CNN sees
 #
-# **Why this plot?** Before building the network we check that the windows are built correctly (no look into the
-# future, correct padding at the start of the cycle) and that the three channels carry the information we expect.
-#
-# - **(a)** One cycle of a training pack: current (black) and cell-mean voltage (blue). Three example target times
-#   $t$ are marked; the shaded area is the window of $L$ steps the CNN sees to predict the voltage at $t$ (red dot).
-# - **(b)–(d)** The three channels of these windows. The last position of each window is the target time.
-# - **(e)** Why we standardize the channels later: the raw ranges are very different ($I$ up to 5, $Q$ up to a few
-#   hundred, cycle up to 99).
+# (a) One cycle with three example windows (shaded) and their target voltage (red dot). (b)–(d) The three input
+# channels inside these windows; position 0 is the target time.
 
 # %%
 EXAMPLE_PACK, EXAMPLE_CYC = 0, 50                       # first training pack, a middle cycle
@@ -413,38 +355,23 @@ for ch in range(3):
 print(f"    target: cell-mean voltage [mV]  min {yr_train.min():7.1f}   mean {yr_train.mean():7.1f}   max {yr_train.max():7.1f}")
 
 # %% [markdown]
-# ## Think
-# - (a), (b): For $t = 5$ the window reaches back before the cycle. Is the padding ($I = 0$) what the cell really
-#   experienced? Does any window contain a position *after* $t$?
-# - (c): $Q$ grows during the cycle. Two windows with the same current pattern but different $Q$ should give different
-#   voltages. Can you see this in (a)?
-# - (d): The cycle number is constant inside a window. Why is it still useful as a sequence channel and not only as an
-#   extra number?
-# - (e): What would happen in training if we did not standardize the channels?
+# **What we see**
+# - Every window ends at the target time: the CNN never sees the future.
+# - At t = 5 the window reaches back before the cycle and is filled with "at rest" (current 0).
+# - Q separates windows with the same current but a different state of charge; the cycle number is constant inside a
+#   window and gives the age.
 
 # %% [markdown]
 # # 4. The causal 1D-CNN
 #
-# **Why a CNN (L9)?** The voltage drop is a *product* $I \cdot R(\text{age})$, and after each current step the voltage
-# relaxes with a shape that depends on the state of charge. A linear model cannot learn such interactions, a neural
-# network can. We use the causal 1D-CNN of notebook 09a:
-# - **Convolutions** slide the same small filter (length = kernel size $k$) over the window. *Local connections* and
-#   *shared weights* are a good prior for time series: a current step is recognised in the same way wherever it happens
-#   in the window, with far fewer parameters than a dense network on all positions.
-# - **Causal:** padding only on the left, so the output at position $t$ depends only on inputs up to $t$. Physically
-#   right: the voltage cannot depend on future current.
-# - **Receptive field** (L9) of $d$ conv layers (depth) with kernel size $k$ (no dilation): $R = 1 + d\,(k-1)$. Inputs older than
-#   the receptive field cannot influence the prediction, even if they are in the window.
-# - A filter always covers **all three channels**, so it can combine current, charge and age (the interaction
-#   current × age).
-# - **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
+# **Why a CNN (L9)?** The voltage drop depends on current × resistance × age, and after each step the voltage relaxes.
+# A CNN slides the same small filters over the window, so it recognises a current step wherever it happens, with few
+# parameters. **Causal** padding: the output at time t uses only inputs up to t. The last layer turns the features at
+# time t into one voltage. We use the causal 1D-CNN of notebook 09a.
 #
-# **Starting configuration** (cell "SET HERE: network architecture" below): depth $d$ = 3, kernel $k$ = 5, 16 filters, no dropout → $R$ = 13
-# time steps. This covers the current
-# step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
-# cross-validation, **one change at a time** (09b).
-#
-# *Runtime:* one training takes roughly 20–60 s on a Colab CPU; a GPU runtime (Runtime → Change runtime type) is faster.
+# **Start configuration:** kernel size k = 5, depth d = 3 conv layers, 16 filters, no dropout. The receptive field
+# (how far back the CNN can see) is 13 time steps (L9). Window, k, d and filters are tuned in section 6, one change at a
+# time (NB 09b).
 
 # %%
 # ===== SET HERE: network architecture =====
@@ -507,21 +434,10 @@ print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k
 # %% [markdown]
 # ## 4.1 Training
 #
-# - **Standardization** of every input channel and of the target with the mean and standard deviation of the
-#   **training packs only** (the validation and test packs must not influence the preprocessing, otherwise information
-#   leaks).
-# - **Loss:** mean squared error (MSE) on the standardized cell-mean voltage. **Optimizer:** Adam with start learning
-#   rate `HP["lr"]` and mini-batches of `HP["batch_size"]` samples.
-# - **Learning-rate schedule (`ReduceLROnPlateau`):** if the validation loss has not improved for `HP["lr_patience"]`
-#   epochs, the learning rate is multiplied by `HP["lr_factor"]`. Our first run (fixed learning rate, at most 25
-#   epochs) had jumpy learning curves and was still improving at the last epoch; more epochs and smaller steps late in
-#   training should help with both.
-# - **Early stopping** as in 09a: after every epoch we compute the loss on the validation packs. If it has not improved
-#   for `HP["patience"]` epochs (at most `HP["max_epochs"]`), we stop and restore the weights of the best epoch. This
-#   prevents overfitting without having to guess the number of epochs.
-# - Besides the MSE we also store the **RMSE in mV** per epoch: the same information, but in a unit we can compare with
-#   the anomaly (40–90 mV). This is our counterpart of the "accuracy" curve of a classifier.
-# - Seeds for numpy, random and torch are fixed, so a run is reproducible (on the same hardware).
+# As in NB 09a: inputs and target standardized with training-pack statistics only; MSE loss; Adam; the learning rate is
+# halved when the validation loss stops improving; **early stopping** keeps the weights of the best epoch. We also log
+# the RMSE in mV, which we can compare with the size of the anomaly (40–90 mV). Seeds are fixed, so a run is
+# reproducible.
 
 # %%
 def set_seed(seed):
@@ -629,14 +545,8 @@ print(f"RMSE of the cell residuals (cycles without early stop): "
 # %% [markdown]
 # ## Key plot: learning curves and prediction
 #
-# **Why this plot?** Before we use the residual as an anomaly score we must trust the model on healthy data.
-# - **(a)** Learning curves: does the training converge? Are training and validation loss close (no overfitting)? Where
-#   did early stopping stop? The grey steps show when the learning rate was reduced.
-# - **(b)** Predicted vs. measured cell-mean voltage on the validation packs (never used for the weights). Points on the
-#   diagonal = perfect prediction. Where are the largest errors?
-# - **(c), (d)** One late cycle (90): the 10 measured cells and the CNN prediction (black dashed), for a healthy
-#   validation pack and for an abnormal test pack. The cell with the most negative mean residual is red. The model is
-#   the same in both panels; it never saw an abnormal pack.
+# (a) Learning curves, (b) predicted vs. measured voltage on the validation packs, (c), (d) one late cycle (90) of a
+# healthy validation pack and of an abnormal pack with the CNN prediction.
 
 # %%
 EXAMPLE_CYCLE = 90
@@ -692,33 +602,23 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Think
-# - (a): Is there a gap between training and validation loss? Did early stopping stop at the minimum, or would more
-#   epochs help?
-# - (b): Is the error the same for all voltages and all cycles (colours)? Where is the prediction worst, and why could
-#   that be (start of the cycle, end of discharge, steep part of the OCV curve)?
-# - (c), (d): Is the remaining error of the model small compared with the anomaly (40–90 mV in late cycles)? Does the
-#   prediction follow the healthy (blue) cells in the abnormal pack, so that the red cell stands out?
-# - Remember L9: a *better prediction* is not automatically a *better detector*. We will choose the final
-#   configuration by detection quality, not by RMSE.
+# **What we see**
+# - (a) Training and validation loss fall together, no overfitting; early stopping keeps the best epoch.
+# - (b) Validation RMSE about 10 mV. The largest errors are at low voltage in late cycles (end of discharge).
+# - (c) In the healthy pack all cells stay close to the prediction. (d) In the abnormal pack the CNN follows the healthy
+#   cells and cell 0 drops clearly below it, by much more than the model error. That negative residual is our score.
+# - A better prediction is not automatically a better detector (L9), so section 6 chooses by detection quality.
 
 # %% [markdown]
-# ## 4.3 Does dropout help? Training with and without dropout
+# ## 4.3 Does dropout help?
 #
-# **Dropout (L9).** During training, every output of a convolution is set to 0 with probability $p$, and a different
-# random subset in every mini-batch. The network cannot rely on single filters and has to learn redundant features.
-# This acts as regularisation against **overfitting**: the typical sign of overfitting is that the training loss keeps
-# falling while the validation loss stops falling or rises again (the gap between the curves grows).
-# At prediction time dropout is switched off (`model.eval()`).
-#
-# **Experiment:** we train the same CNN twice, all other hyperparameters equal, same seed:
-# once with `dropout = 0` and once with `dropout = HP["dropout_compare"]`. Only one thing changes (09b: one change at a
-# time). Note: we measure the training loss in evaluation mode (dropout off), so both curves are comparable.
+# Dropout (L9) switches off random neurons during training and acts against overfitting. We train the same CNN once
+# without dropout and once with dropout 0.2, everything else equal (one change at a time, NB 09b).
 #
 # ## Key plot: learning curves with and without dropout
 #
-# Left: RMSE in mV per epoch (our counterpart of the accuracy curve; lower is better). Right: MSE loss
-# (standardized target). Top: without dropout, bottom: with dropout.
+# Top: without, bottom: with dropout. Left: RMSE in mV (our counterpart of the accuracy curve, lower is better).
+# Right: MSE loss.
 
 # %%
 # ===== SET HERE: dropout value to compare with "no dropout" =====
@@ -755,32 +655,22 @@ plt.tight_layout()
 plt.show()
 
 # %% [markdown]
-# ## Think
-# - Without dropout: does the gap between train and valid grow over the epochs (overfitting), as on the lecture slide?
-# - With dropout: is the validation error lower, the same, or higher? Did the training need more epochs?
-# - Our model has only a few thousand parameters and 60 000 training samples. Is overfitting likely at all? What is
-#   the larger risk for our anomaly detector: a model that is too flexible, or one that is not flexible enough?
-# - We keep the dropout value that gives the lower validation error; the final choice is made together with the other
-#   hyperparameters by detection quality.
+# **What we see**
+# - Without dropout the validation RMSE reaches about 10 mV, and training and validation stay close: there is hardly any
+#   overfitting to prevent (small network, about 60 000 training windows).
+# - With dropout both curves lie on top of each other but at about 17 mV, clearly worse.
+# - **Decision: no dropout.**
 
 # %% [markdown]
 # # 5. From the residual to an anomaly score
 #
-# The CNN gives the voltage of a typical healthy cell. For every cell $c$ we have the residual
-# $r_c(t) = V_c(t) - \hat V(t)$. We turn it into one number per cell and cycle, and one number per pack and cycle:
+# We turn the residuals into one number per pack and cycle:
+# - **cell score** = mean over the cycle of how far the cell lies **below** the prediction, in mV (one-sided, as in
+#   NB 09a; per-cycle averaging as in NB 07a);
+# - **pack score** = the worst of the 10 cells; its index answers question 3 (which cell);
+# - **early-stop cycles** get score 0 (no alarm), as in Model 1.
 #
-# - **One-sided:** a cell with too high resistance is *below* the prediction. A cell above the prediction is not
-#   suspicious for our question, so we keep only $\max(0, -r_c(t))$.
-# - **Cell score** = mean of $\max(0, -r_c(t))$ over the 79 time steps of the cycle, in mV (as the per-cycle averaging
-#   of the N-CMAPSS notebooks 07a/07b).
-# - **Pack score** = the worst cell of the pack (maximum over the 10 cells). The index of that cell is our answer to
-#   question 3 (which cell?). Because every cell gets the same treatment, the score does not depend on the cell
-#   position.
-# - **Cycles that stop early** get score 0 (no alarm), as in Model 1: the current drops to 0 A, the prediction there
-#   is not meaningful.
-# - **Threshold (first look)** = the highest pack score of the 2 **healthy validation packs** of this fold. The final
-#   threshold (section 7) uses the held-out scores of all 10 training packs. The test packs are not used.
-# - **First alarm** = the first cycle in which the pack score is above the threshold.
+# Here we only look at the 2 healthy validation packs of fold 0. The test packs stay untouched until section 8.
 
 # %%
 def cell_scores(R):
@@ -803,91 +693,47 @@ def first_alarm(score, threshold):
 
 
 score_val, worst_val = pack_scores(cell_scores(R_val), early_stop_mask(I_trv, val_packs))
-score_test, worst_test = pack_scores(cell_scores(R_test), early_stop_mask(I_test, test_packs))
-threshold = score_val.max()
-print(f"threshold (highest score of the 2 healthy validation packs): {threshold:.2f} mV")
-print()
-print(f"{'test pack':<18s} {'label':>5s} {'first alarm':>12s} {'cycles above':>13s} {'most frequent worst cell':>25s}")
-for i, name in enumerate(names_test):
-    fa = first_alarm(score_test[i], threshold)
-    above = score_test[i] > threshold
-    cell = np.bincount(worst_test[i][above], minlength=n_cells).argmax() if above.any() else "-"
-    print(f"{name:<18s} {y_test[i]:>5d} {str(fa):>12s} {above.sum():>13d} {str(cell):>25s}")
+print("pack score of the 2 healthy validation packs [mV]:")
+for i, p in enumerate(val_packs):
+    print(f"  {names_trv[p]}: median {np.median(score_val[i]):5.2f}, cycles 1-50 max {score_val[i, :50].max():5.2f}, "
+          f"cycles 51-100 max {score_val[i, 50:].max():5.2f}")
 
 # %% [markdown]
-# ## Key plot: pack score over the 100 cycles
+# ## Key plot: pack score of healthy packs over the 100 cycles
 #
-# **Why this plot?** This is the plot that answers questions 1 and 2. For every pack we draw the pack score per cycle:
-# healthy validation packs (grey), normal test packs (blue), abnormal test packs (red), and the threshold (black dashed).
-# A good detector keeps the grey and blue curves below the threshold and lifts the red curves above it, as early as
-# possible. Cycles with an early stop have score 0 (no alarm).
+# Pack score per cycle of the 2 validation packs (not seen in training), linear and log axis.
 
 # %%
-def plot_pack_scores(ax, score_val, score_test, threshold, title):
-    cyc = np.arange(n_cycles)
-    for s in score_val:
-        ax.plot(cyc, s, color="grey", lw=0.8, alpha=0.7)
-    for i, s in enumerate(score_test):
-        ax.plot(cyc, s, color="tab:red" if y_test[i] else "tab:blue", lw=1, alpha=0.8)
-    ax.axhline(threshold, color="k", ls="--", lw=1)
-    ax.plot([], [], color="grey", label="validation packs (healthy)")
-    ax.plot([], [], color="tab:blue", label="test, normal")
-    ax.plot([], [], color="tab:red", label="test, abnormal")
-    ax.plot([], [], "k--", label="threshold (max of validation packs)")
-    ax.set_xlabel("Cycle"); ax.set_ylabel("Pack score [mV]")
-    ax.set_title(title); ax.legend(fontsize=8)
-
-
-fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
-plot_pack_scores(axes[0], score_val, score_test, threshold, "(a) Pack score per cycle")
-plot_pack_scores(axes[1], score_val, score_test, threshold, "(b) Same, log scale")
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
+for ax, title in [(axes[0], "(a) Pack score per cycle"), (axes[1], "(b) Same, log scale")]:
+    for i, p in enumerate(val_packs):
+        ax.plot(np.arange(1, n_cycles + 1), score_val[i], lw=1, label=names_trv[p])
+    ax.set_xlabel("Cycle"); ax.set_ylabel("Pack score [mV]"); ax.set_title(title); ax.legend(fontsize=8)
 axes[1].set_yscale("symlog", linthresh=1)
-plt.tight_layout(); save(fig, "step5_pack_scores_fold0"); plt.show()
+plt.tight_layout(); save(fig, "step5_pack_scores_val"); plt.show()
 
 # %% [markdown]
-# ## Think
-# - From which cycle on are the red curves clearly above the blue and grey ones? Is that earlier or later than in the
-#   raw voltage plot of step 1?
-# - Do normal test packs cross the threshold? In which cycles?
-# - Compare the grey (healthy validation) and blue (normal test) curves: are they on the same level? If not, the
-#   normal test packs are not exactly like the training packs (a small domain shift, L10). What does this mean for a
-#   threshold that is set on the validation packs?
-# - The threshold comes from only 2 validation packs (200 cycles). How stable is the maximum of 200 values?
-# - The healthy scores grow with the cycle number. What does one threshold for all cycles mean for young cycles?
-# - Is the localization right (cell 0 in the abnormal packs)? Remember the model never knew the cell index.
+# **What we see**
+# - Up to cycle 50 the healthy score stays low (below 14 mV); after cycle 70 it becomes noisy with single peaks up to
+#   about 38 mV.
+# - The two packs lie on different levels (pack 02 around 5–15 mV, pack 09 mostly below 5 mV): healthy packs differ, so
+#   two packs are too few for a threshold. Section 7 uses all 10 training packs.
+# - A single threshold for all cycles would be set by the old, noisy cycles and be far too high for young cycles. This
+#   motivates the **per-age threshold** of section 7.
+# - The zeros are early-stop cycles.
 
 # %% [markdown]
 # # 6. Choosing the hyperparameters without touching the test packs
 #
-# **Problem.** We want to choose window, kernel, depth and filters by *detection* quality (L9: a better
-# RMSE is not automatically a better detector). But all train_val packs are healthy, and the test packs must stay
-# untouched until the end, otherwise our results are optimistic (data leakage).
+# **Problem.** We want to choose by detection quality, but all training packs are healthy and the test packs must stay
+# untouched.
 #
-# **Solution from L12 (physics-informed augmentation).** We build an artificial fault into one random cell of each
-# validation pack, based on the equivalent-circuit model $V = \mathrm{OCV} - I \cdot R$. A faster-aging cell has an
-# extra resistance $\Delta R$ that grows over the cycles:
+# **Solution (L12, physics-informed augmentation).** In each validation pack we add an extra, slowly growing resistance
+# (0 → 20 mΩ over the 100 cycles) to one random cell. This mimics a faster-aging cell.
 #
-# $$V_\text{fault}(t) = V(t) - \Delta R(\text{cycle}) \cdot I(t-1), \qquad \Delta R(\text{cycle}) = \Delta R_\text{max} \cdot \frac{\text{cycle}}{99}$$
-#
-# ($I(t-1)$ because the voltage reacts one time step after the current, plot 2(d).) The fault only changes the
-# *measured* voltage, the CNN prediction stays the same.
-#
-# **Metrics** on the 2 clean (label 0) and the same 2 faulty validation packs (label 1), for every fold:
-# - **AP** (average precision) over all pack-cycles, threshold-free, as in 07a/09a. The fault grows from 0, so early
-#   faulty cycles cannot be detected and AP < 1 even for a perfect method; a random score gives AP ≈ 0.5.
-# - **First alarm** of the faulty packs with the threshold = highest score of the clean packs (100 = never).
-#
-# **Protocol (as in 09b).** 5-fold CV over the 10 train_val packs. We change **one** design choice per experiment.
-# After each experiment we **read the best value from the plot and enter it by hand** in the cell marked
-# "ENTER BY HAND"; the next experiment uses it. The candidate values are set at the top of each experiment cell.
-# Dropout was already tested in 4.3 and stays at 0.
-#
-# **How to read the plots.** Top: mean AP ± std over the 5 folds (higher is better). Bottom: mean first alarm of the
-# synthetic fault (earlier is better). If two values are within each other's error bars, the difference is not
-# reliable; then we take the simpler (smaller, faster) model.
-#
-# *Runtime:* every candidate = 5 trainings (one per fold), about 2 minutes on a CPU, less on a Colab GPU. Results are
-# kept in a cache, so a configuration is never trained twice.
+# **Protocol (NB 09b).** 5-fold CV; one design choice per experiment; the best value is read from the plot and
+# **entered by hand**. Metrics: **AP** (threshold-free, L9) and the **first alarm** of the faulty packs (threshold =
+# highest score of the clean packs). If two values overlap within the error bars, we take the simpler model.
 
 # %%
 # ===== SET HERE: size of the synthetic fault =====
@@ -971,10 +817,7 @@ def plot_experiment(results, title):
     plt.show()
 
 # %% [markdown]
-# ## 6.1 Experiment 1: window length $L$
-#
-# How much current history does the CNN need? All other settings as in section 4
-# (kernel size $k$, depth $d$, filters of section 4).
+# ## 6.1 Experiment 1: window length L
 
 # %%
 CANDIDATES = [5, 10, 20, 40]         # <- SET HERE: window lengths to compare
@@ -982,18 +825,17 @@ exp_window = run_candidates({f"L = {L}": dict(BASE_CONFIG, window=L, dropout=0.0
 plot_experiment(exp_window, "Experiment 1: window length")
 
 # %% [markdown]
-# **Read the plot:** which window has the highest AP? Is the difference larger than the error bars? A window longer
-# than the receptive field (here $1 + 3 \cdot 4 = 13$) cannot help, the oldest positions are never used.
+# **What we see:** AP is the same for all windows within the error bars (about 0.89–0.90). L = 10 gives the earliest
+# first alarm; L = 5 is slightly worse (too short to see the last current step). → **L = 10**.
 
 # %%
 # ===== ENTER BY HAND: best window from the plot above =====
 CHOSEN_WINDOW = 10
 
 # %% [markdown]
-# ## 6.2 Experiment 2: kernel size $k$ × depth $d$
+# ## 6.2 Experiment 2: kernel size k × depth d
 #
-# Together they set the receptive field $R = 1 + d\,(k-1)$ (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
-# The window is the one chosen in experiment 1.
+# Together they set the receptive field (L9): (3, 3) → 7, (5, 3) → 13, (5, 5) → 21 time steps.
 
 # %%
 CANDIDATES = [(3, 3), (5, 3), (5, 5)]   # <- SET HERE: (kernel size k, depth d) to compare
@@ -1002,14 +844,9 @@ exp_kl = run_candidates({f"k={k}, d={d}": dict(BASE_CONFIG, window=CHOSEN_WINDOW
 plot_experiment(exp_kl, "Experiment 2: kernel size k x depth d")
 
 # %% [markdown]
-# **Read the plot:** does a larger receptive field help detection? Compare it with the chosen window: if the receptive
-# field is longer than the window, the extra reach only sees the "at rest" padding.
-
-# %% [markdown]
-# **Our decision: k = 5, d = 3.** The AP of (5, 3) and (5, 5) is the same within the error bars, but (5, 3) gives
-# the earlier first alarm and trains about 4 times faster. Its receptive field ($1 + 3 \cdot 4 = 13$) already covers
-# the whole window of 10 steps; with d = 5 (receptive field 21) the extra reach only sees padding. So we take the
-# simpler model (rule from 09b: if two values are within the error bars, take the simpler one).
+# **What we see:** AP is the same within the error bars. (5, 3) gives the earliest first alarm and trains about 4×
+# faster than (5, 5); its receptive field of 13 already covers the window of 10, more reach only sees padding.
+# → **k = 5, d = 3**.
 
 # %%
 # ===== ENTER BY HAND: best kernel size k and depth d from the plot above =====
@@ -1017,8 +854,6 @@ CHOSEN_KERNEL, CHOSEN_DEPTH = 5, 3
 
 # %% [markdown]
 # ## 6.3 Experiment 3: number of filters
-#
-# More filters = more patterns the CNN can learn (capacity), but also more parameters.
 
 # %%
 CANDIDATES = [8, 16, 32]             # <- SET HERE: numbers of filters to compare
@@ -1028,12 +863,8 @@ exp_filters = run_candidates({f"{f} filters": dict(BASE_CONFIG, window=CHOSEN_WI
 plot_experiment(exp_filters, "Experiment 3: number of filters")
 
 # %% [markdown]
-# **Read the plot:** does the larger model detect better, or only predict better (L9)? If the AP values overlap, the
-# smaller model is the safer choice, unless another number clearly differs.
-#
-# **Our decision: 16 filters.** The AP of 16 and 32 filters is the same within the error bars, so we take the simpler
-# model (rule from 09b), which also trains about 3-4 times faster. 32 filters would give a more stable first alarm over the
-# folds (smaller error bar), which we mention as a trade-off in the discussion.
+# **What we see:** 8 filters are clearly worse. 16 and 32 filters are the same within the error bars; 32 is more stable
+# over the folds but slower. → **16 filters** (simpler model, NB 09b).
 
 # %%
 # ===== ENTER BY HAND: best number of filters from the plot above =====
@@ -1048,12 +879,8 @@ print("final configuration:", FINAL_CONFIG, "| receptive field:", receptive_fiel
 # %% [markdown]
 # ## 6.4 Accepted design changes, step by step
 #
-# One plot for the slides (style of L10): the result after every accepted change, from the start configuration of section
-# 4 to the final CNN. All points come from the cache, nothing is trained again.
-#
-# The last point (right of the red line) does not change the CNN but the **threshold**: instead of one k from the clean
-# validation packs, a k per age (maximum in the sliding window of cycles $n-5 \dots n+4$, as in section 7). AP does not
-# depend on any threshold, so it only appears in the first-alarm panel.
+# The result after every accepted change (style of L10), from the start configuration to the final CNN. The last point
+# changes the **threshold** instead of the CNN: a threshold per age instead of one for all cycles.
 
 # %%
 steps = {"start\n(section 4)": BASE_CONFIG,
@@ -1091,14 +918,13 @@ fig.suptitle("Accepted CNN design changes (mean ± std over 5 folds)")
 plt.tight_layout(); save(fig, "step6_design_changes"); plt.show()
 
 # %% [markdown]
-# **Read the plot:** the architecture changes move AP and first alarm only within the error bars. The big step comes from
-# the per-age threshold. This is the main message of Model 3: a good model of the healthy cell is needed, but *when* we
-# alarm is decided by how the threshold follows the aging.
+# **What we see:** the architecture changes move AP and first alarm only within the error bars. The big step (first
+# alarm 63 → 11) comes from the per-age threshold. Section 7 builds this threshold properly.
 #
 # ## 6.5 Robustness over seeds
 #
-# The lecturer's point in L10: robustness is a valid metric, not only the mean. We train the final CNN with 3 seeds (the
-# seed changes the start weights and the batch order; folds and synthetic fault stay the same) and show every seed.
+# L10: robustness is a valid metric, not only the mean. We train the final CNN with 3 seeds (other start weights and
+# batch order; same folds and synthetic fault).
 
 # %%
 SEEDS = [7, 42, 123]                 # <- SET HERE: seeds to compare (42 = SEED is already in the cache)
@@ -1119,29 +945,21 @@ fig.suptitle(f"Final CNN over {len(SEEDS)} seeds (each point: mean over 5 folds)
 plt.tight_layout(); save(fig, "step6_seeds"); plt.show()
 
 # %% [markdown]
-# **Read the plot:** if the seeds lie close together compared with the differences between the candidates in 6.1-6.3,
-# the choices above do not depend on luck with the start weights.
+# **What we see:** the 3 seeds lie close together (AP 0.900 ± 0.003, about ten times less spread than over the folds).
+# The choices above do not depend on luck with the start weights.
 #
-# ## Think
-# - Which design choice changed the result most? Was any difference larger than the error bars?
-# - Limitation: $\Delta R_\text{max}$ = 20 mΩ was chosen so that the size is similar to the real anomaly seen in the
-#   exploration, which uses a little knowledge of the test data. The real fault also has a capacity effect that the
-#   synthetic one does not have.
+# **Limitation:** the synthetic fault size (20 mΩ) is close to the real anomaly, and it only adds resistance, no
+# capacity loss.
 
 # %% [markdown]
 # # 7. Final threshold, frozen before testing
 #
-# We use the same frame as Model 0 and Model 1:
-# - **Held-out scores of all 10 training packs.** Each of the 5 folds scores its 2 validation packs with a CNN that never
-#   saw them, so after 5 folds every training pack has an honest healthy score per cycle.
-# - **Two threshold variants** (as in Model 1):
-#   - *one k*: the highest held-out score of all cycles, times a margin;
-#   - *per age*: $k(n)$ = the highest held-out score in the sliding window of cycles $n-5 \dots n+4$, times a margin.
-#     Healthy scores grow with age, so young cycles get a lower threshold.
-# - **Margin** against the noise of a maximum of only a few values (Model 1 per age had 3 false-alarm packs without it).
-# - **Normalized score** = score / k, so an alarm is always "normalized score > 1" and the evaluation functions of
-#   Model 0/1 can be used unchanged.
-# - **Test score** = mean of the 5 fold CNNs (one score per pack and cycle, the same format as Model 0/1).
+# Same frame as Model 0 and Model 1. Every training pack gets an honest healthy score from the fold where it was held
+# out. From these 10 packs we build two thresholds:
+# - **one k**: highest held-out score of all cycles × margin;
+# - **per age**: highest held-out score in a sliding window of 10 cycles around cycle n × margin.
+#
+# An alarm is "score / k > 1". The test score is the mean of the 5 fold CNNs.
 
 # %%
 HALF = 5                                               # sliding window: cycles n-5 ... n+4 (as in Model 1)
@@ -1164,12 +982,10 @@ def thresholds(cv, per_age):
     return np.full(n_cycles, cv.max())
 
 # %% [markdown]
-# ## Choosing the margin: an honest false-alarm rate
-#
-# How many false alarms would a new healthy pack get? We check it with the held-out scores (leave one pack out): the
-# threshold is computed from 9 packs and applied to the 10th, for every pack in turn and for several margins.
-#
 # ## Key plot: false alarms vs. margin
+#
+# How many false alarms would a new healthy pack get? Leave one pack out: the threshold is built from 9 packs and
+# applied to the 10th, for every pack and several margins.
 
 # %%
 MARGINS = np.round(np.arange(1.0, 2.01, 0.1), 1)
@@ -1188,8 +1004,8 @@ ax.legend()
 plt.tight_layout(); save(fig, "step7_margin"); plt.show()
 
 # %% [markdown]
-# **Read the plot:** for each variant take the smallest margin at which its curve is clearly below 1 %. A larger margin
-# means fewer false alarms but later alarms. The two variants may get different margins (margin 1.0 = no margin).
+# **What we see:** one k is already below 1 % without margin. Per age needs margin 1.2 to get below 1 %.
+# → **margin 1.0 for one k, 1.2 per age** (entered by hand below).
 
 # %%
 # ===== ENTER BY HAND: one margin per variant from the plot above =====
@@ -1201,9 +1017,6 @@ k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
 
 # %% [markdown]
 # ## Key plot: held-out healthy scores and the two thresholds
-#
-# **Why this plot?** It shows what the threshold is made of: the held-out scores of the 10 healthy training packs
-# (grey), the threshold "one k" and the threshold "per age". Where is the per-age threshold much lower than one k?
 
 # %%
 fig, ax = plt.subplots(figsize=(9, 4))
@@ -1215,11 +1028,15 @@ ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
 plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
 
 # %% [markdown]
+# **What we see:** up to cycle 50 the healthy scores stay below about 15 mV and the per-age threshold follows them
+# closely. One k is set by a single outlier around cycle 80 and is far too high for young cycles. From cycle 70 the
+# per-age threshold is even higher than one k, where the healthy scores scatter most.
+
+# %% [markdown]
 # # 8. Test: evaluation as in Model 0 and Model 1
 #
-# Only now are the test packs used, once. The functions below are copied unchanged from the Model 0/1 notebooks:
-# confusion matrix per pack (a pack is flagged if any cycle is above k), first alarm per abnormal pack, and the AMOC
-# curve (mean first-alarm cycle vs. % of normal test cycles above k).
+# Only now are the test packs used, once, with the frozen thresholds. The evaluation functions are copied unchanged
+# from the Model 0/1 notebooks: confusion matrix per pack, first alarm, AMOC.
 
 # %%
 # test score: mean of the 5 fold CNNs, early-stop cycles = 0
@@ -1301,11 +1118,8 @@ results.round(1)
 # %% [markdown]
 # ## Key plot: test scores against the two thresholds, and AMOC curve
 #
-# - **(a)** The same plot as in section 7, now with the 10 test packs (score in mV). The thresholds are the ones frozen in
-#   section 7, unchanged. A pack gets its first alarm where its curve first crosses the line. This shows why one k alarms
-#   so late: the abnormal packs cross the per-age line early, but the one-k line only late or never.
-# - **(b)** AMOC: for every possible threshold, the share of normal test cycles above it (x) and the mean first alarm of
-#   the abnormal packs (y). Lower left is better. The dot is our operating point (k from the training packs).
+# (a) The 10 test packs against the frozen thresholds. (b) AMOC: for every possible threshold, false alarms on normal
+# test cycles (x) vs. mean first alarm of the abnormal packs (y); the dot is our operating point.
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
@@ -1330,11 +1144,16 @@ for i in np.where(y_test == 1)[0]:
     print(f"{names_test[i]}: first alarm cycle {fa}, worst cell {worst_cell[i, fa - 1] if fa <= n_cycles else '-'}")
 
 # %% [markdown]
+# **What we see**
+# - All 5 abnormal packs are flagged, no normal pack (5 TP, 0 FP) with both thresholds.
+# - Per age the first alarms come at cycles 5–17 (mean about 11); one k only around cycles 60–100, because the
+#   abnormal packs reach the one-k line only late.
+# - (b) The per-age curve is below the one-k curve everywhere: at the same false-alarm rate it alarms earlier
+#   (≤ 1 % false alarms: about 6 vs. 30 cycles).
+# - The worst cell at every first alarm is cell 0, the right one.
+
+# %% [markdown]
 # ## Summary figure for the slides: ROC/PRC vs. AMOC
-#
-# Same layout as the Model 0 slide. Left: why ROC and PRC cannot rank our variants (per pack every variant is perfect;
-# per cycle the labels are wrong, because we do not know from which cycle a pack is abnormal). Right: the AMOC curve,
-# which measures what we care about: how early, at which false-alarm rate.
 
 # %%
 from sklearn.metrics import roc_auc_score
@@ -1364,8 +1183,8 @@ ax.set_title("AMOC: earliness vs false alarms (Model 3: 1D-CNN)", fontweight="bo
 plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 
 # %% [markdown]
-# **Read it like the Model 0 slide:** per pack every variant gets AUROC = 1, so ROC cannot rank them. The AMOC curve
-# shows the difference: lower left is better; the dot is where we really operate (k from the training packs).
+# **What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal, so ROC/PRC cannot rank
+# them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
 
 # %% [markdown]
 # ## Export for the group comparison
@@ -1379,16 +1198,13 @@ print("saved results/scores_model3_CNN.npz")
 # %% [markdown]
 # # 9. Summary and discussion
 #
-# **Roadmap question of Model 3:** does modelling the load from the current (CNN) beat dividing by it (gap per ampere,
-# Model 1)? Compare the AMOC numbers above with Model 1 ("gap per ampere only, per age").
-#
-# **What to say about the method**
-# - All 10 cells of a pack get the same input, so the CNN predicts the same voltage for all of them. Inside a pack the
-#   ranking of the cells is therefore the same as the ranking of the raw voltages. What the CNN adds over Model 0/1 is
-#   an **absolute** reference: how low a healthy cell may be at this current, charge and age. This also explains why
-#   normal test packs score higher than the training packs (small domain shift between packs, L10).
-# - The hyperparameters were chosen with a physics-based synthetic fault (L12); its size (20 mΩ) uses a little knowledge
-#   of the data, and it models only extra resistance, no capacity loss.
-# - The threshold rests on 10 healthy packs only; the margin was chosen with a leave-one-pack-out false-alarm estimate.
-# - The test score is the mean of 5 CNNs, the held-out scores come from single CNNs: the mean is a little smoother, so
-#   the real false-alarm rate on the test packs can be slightly lower than estimated.
+# - **Result:** with the per-age threshold the CNN flags all 5 abnormal packs and no normal pack, first alarm at about
+#   cycle 11, and always points to the right cell.
+# - **Main message:** the architecture changes made little difference; the gain comes from a threshold that follows the
+#   healthy aging.
+# - **What the CNN adds** over Model 0/1: an absolute reference, how low a healthy cell may be at this current, charge
+#   and age. Normal test packs score a bit higher than the training packs (small domain shift between packs, L10).
+# - **Limitations:** only 10 healthy packs for the threshold; the synthetic fault (L12) uses a little knowledge of the
+#   real anomaly and models only resistance; the test score is a mean of 5 CNNs and therefore a bit smoother than the
+#   held-out scores.
+# - **Roadmap question:** compare the AMOC numbers with Model 1 ("gap per ampere, per age").

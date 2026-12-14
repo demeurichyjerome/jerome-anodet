@@ -3,17 +3,12 @@
 md(r"""
 # 7. Final threshold, frozen before testing
 
-We use the same frame as Model 0 and Model 1:
-- **Held-out scores of all 10 training packs.** Each of the 5 folds scores its 2 validation packs with a CNN that never
-  saw them, so after 5 folds every training pack has an honest healthy score per cycle.
-- **Two threshold variants** (as in Model 1):
-  - *one k*: the highest held-out score of all cycles, times a margin;
-  - *per age*: $k(n)$ = the highest held-out score in the sliding window of cycles $n-5 \dots n+4$, times a margin.
-    Healthy scores grow with age, so young cycles get a lower threshold.
-- **Margin** against the noise of a maximum of only a few values (Model 1 per age had 3 false-alarm packs without it).
-- **Normalized score** = score / k, so an alarm is always "normalized score > 1" and the evaluation functions of
-  Model 0/1 can be used unchanged.
-- **Test score** = mean of the 5 fold CNNs (one score per pack and cycle, the same format as Model 0/1).
+Same frame as Model 0 and Model 1. Every training pack gets an honest healthy score from the fold where it was held
+out. From these 10 packs we build two thresholds:
+- **one k**: highest held-out score of all cycles × margin;
+- **per age**: highest held-out score in a sliding window of 10 cycles around cycle n × margin.
+
+An alarm is "score / k > 1". The test score is the mean of the 5 fold CNNs.
 """)
 code(r"""
 HALF = 5                                               # sliding window: cycles n-5 ... n+4 (as in Model 1)
@@ -37,12 +32,10 @@ def thresholds(cv, per_age):
 """)
 
 md(r"""
-## Choosing the margin: an honest false-alarm rate
-
-How many false alarms would a new healthy pack get? We check it with the held-out scores (leave one pack out): the
-threshold is computed from 9 packs and applied to the 10th, for every pack in turn and for several margins.
-
 ## Key plot: false alarms vs. margin
+
+How many false alarms would a new healthy pack get? Leave one pack out: the threshold is built from 9 packs and
+applied to the 10th, for every pack and several margins.
 """)
 code(r"""
 MARGINS = np.round(np.arange(1.0, 2.01, 0.1), 1)
@@ -61,8 +54,8 @@ ax.legend()
 plt.tight_layout(); save(fig, "step7_margin"); plt.show()
 """)
 md(r"""
-**Read the plot:** for each variant take the smallest margin at which its curve is clearly below 1 %. A larger margin
-means fewer false alarms but later alarms. The two variants may get different margins (margin 1.0 = no margin).
+**What we see:** one k is already below 1 % without margin. Per age needs margin 1.2 to get below 1 %.
+→ **margin 1.0 for one k, 1.2 per age** (entered by hand below).
 """)
 code(r"""
 # ===== ENTER BY HAND: one margin per variant from the plot above =====
@@ -75,9 +68,6 @@ k_age = MARGIN_AGE * thresholds(cv_scores, per_age=True)
 
 md(r"""
 ## Key plot: held-out healthy scores and the two thresholds
-
-**Why this plot?** It shows what the threshold is made of: the held-out scores of the 10 healthy training packs
-(grey), the threshold "one k" and the threshold "per age". Where is the per-age threshold much lower than one k?
 """)
 code(r"""
 fig, ax = plt.subplots(figsize=(9, 4))
@@ -88,13 +78,17 @@ ax.plot([], [], color=GREY, label="held-out healthy packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score [mV]"); ax.legend()
 plt.tight_layout(); save(fig, "step7_thresholds"); plt.show()
 """)
+md(r"""
+**What we see:** up to cycle 50 the healthy scores stay below about 15 mV and the per-age threshold follows them
+closely. One k is set by a single outlier around cycle 80 and is far too high for young cycles. From cycle 70 the
+per-age threshold is even higher than one k, where the healthy scores scatter most.
+""")
 
 md(r"""
 # 8. Test: evaluation as in Model 0 and Model 1
 
-Only now are the test packs used, once. The functions below are copied unchanged from the Model 0/1 notebooks:
-confusion matrix per pack (a pack is flagged if any cycle is above k), first alarm per abnormal pack, and the AMOC
-curve (mean first-alarm cycle vs. % of normal test cycles above k).
+Only now are the test packs used, once, with the frozen thresholds. The evaluation functions are copied unchanged
+from the Model 0/1 notebooks: confusion matrix per pack, first alarm, AMOC.
 """)
 code(r"""
 # test score: mean of the 5 fold CNNs, early-stop cycles = 0
@@ -177,11 +171,8 @@ results.round(1)
 md(r"""
 ## Key plot: test scores against the two thresholds, and AMOC curve
 
-- **(a)** The same plot as in section 7, now with the 10 test packs (score in mV). The thresholds are the ones frozen in
-  section 7, unchanged. A pack gets its first alarm where its curve first crosses the line. This shows why one k alarms
-  so late: the abnormal packs cross the per-age line early, but the one-k line only late or never.
-- **(b)** AMOC: for every possible threshold, the share of normal test cycles above it (x) and the mean first alarm of
-  the abnormal packs (y). Lower left is better. The dot is our operating point (k from the training packs).
+(a) The 10 test packs against the frozen thresholds. (b) AMOC: for every possible threshold, false alarms on normal
+test cycles (x) vs. mean first alarm of the abnormal packs (y); the dot is our operating point.
 """)
 code(r"""
 fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
@@ -205,13 +196,18 @@ for i in np.where(y_test == 1)[0]:
     fa = first_alarms(test_scores["CNN, per age"][[i]], 1)[0]
     print(f"{names_test[i]}: first alarm cycle {fa}, worst cell {worst_cell[i, fa - 1] if fa <= n_cycles else '-'}")
 """)
+md(r"""
+**What we see**
+- All 5 abnormal packs are flagged, no normal pack (5 TP, 0 FP) with both thresholds.
+- Per age the first alarms come at cycles 5–17 (mean about 11); one k only around cycles 60–100, because the
+  abnormal packs reach the one-k line only late.
+- (b) The per-age curve is below the one-k curve everywhere: at the same false-alarm rate it alarms earlier
+  (≤ 1 % false alarms: about 6 vs. 30 cycles).
+- The worst cell at every first alarm is cell 0, the right one.
+""")
 
 md(r"""
 ## Summary figure for the slides: ROC/PRC vs. AMOC
-
-Same layout as the Model 0 slide. Left: why ROC and PRC cannot rank our variants (per pack every variant is perfect;
-per cycle the labels are wrong, because we do not know from which cycle a pack is abnormal). Right: the AMOC curve,
-which measures what we care about: how early, at which false-alarm rate.
 """)
 code(r"""
 from sklearn.metrics import roc_auc_score
@@ -241,8 +237,8 @@ ax.set_title("AMOC: earliness vs false alarms (Model 3: 1D-CNN)", fontweight="bo
 plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 """)
 md(r"""
-**Read it like the Model 0 slide:** per pack every variant gets AUROC = 1, so ROC cannot rank them. The AMOC curve
-shows the difference: lower left is better; the dot is where we really operate (k from the training packs).
+**What we see:** per pack both variants reach AUROC = 1, and per cycle they are almost equal, so ROC/PRC cannot rank
+them. The AMOC shows the difference that matters: how early, at which false-alarm rate.
 """)
 
 md(r"""
@@ -258,17 +254,14 @@ print("saved results/scores_model3_CNN.npz")
 md(r"""
 # 9. Summary and discussion
 
-**Roadmap question of Model 3:** does modelling the load from the current (CNN) beat dividing by it (gap per ampere,
-Model 1)? Compare the AMOC numbers above with Model 1 ("gap per ampere only, per age").
-
-**What to say about the method**
-- All 10 cells of a pack get the same input, so the CNN predicts the same voltage for all of them. Inside a pack the
-  ranking of the cells is therefore the same as the ranking of the raw voltages. What the CNN adds over Model 0/1 is
-  an **absolute** reference: how low a healthy cell may be at this current, charge and age. This also explains why
-  normal test packs score higher than the training packs (small domain shift between packs, L10).
-- The hyperparameters were chosen with a physics-based synthetic fault (L12); its size (20 mΩ) uses a little knowledge
-  of the data, and it models only extra resistance, no capacity loss.
-- The threshold rests on 10 healthy packs only; the margin was chosen with a leave-one-pack-out false-alarm estimate.
-- The test score is the mean of 5 CNNs, the held-out scores come from single CNNs: the mean is a little smoother, so
-  the real false-alarm rate on the test packs can be slightly lower than estimated.
+- **Result:** with the per-age threshold the CNN flags all 5 abnormal packs and no normal pack, first alarm at about
+  cycle 11, and always points to the right cell.
+- **Main message:** the architecture changes made little difference; the gain comes from a threshold that follows the
+  healthy aging.
+- **What the CNN adds** over Model 0/1: an absolute reference, how low a healthy cell may be at this current, charge
+  and age. Normal test packs score a bit higher than the training packs (small domain shift between packs, L10).
+- **Limitations:** only 10 healthy packs for the threshold; the synthetic fault (L12) uses a little knowledge of the
+  real anomaly and models only resistance; the test score is a mean of 5 CNNs and therefore a bit smoother than the
+  held-out scores.
+- **Roadmap question:** compare the AMOC numbers with Model 1 ("gap per ampere, per age").
 """)

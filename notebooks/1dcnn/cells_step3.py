@@ -3,26 +3,14 @@
 md(r"""
 # 4. The causal 1D-CNN
 
-**Why a CNN (L9)?** The voltage drop is a *product* $I \cdot R(\text{age})$, and after each current step the voltage
-relaxes with a shape that depends on the state of charge. A linear model cannot learn such interactions, a neural
-network can. We use the causal 1D-CNN of notebook 09a:
-- **Convolutions** slide the same small filter (length = kernel size $k$) over the window. *Local connections* and
-  *shared weights* are a good prior for time series: a current step is recognised in the same way wherever it happens
-  in the window, with far fewer parameters than a dense network on all positions.
-- **Causal:** padding only on the left, so the output at position $t$ depends only on inputs up to $t$. Physically
-  right: the voltage cannot depend on future current.
-- **Receptive field** (L9) of $d$ conv layers (depth) with kernel size $k$ (no dilation): $R = 1 + d\,(k-1)$. Inputs older than
-  the receptive field cannot influence the prediction, even if they are in the window.
-- A filter always covers **all three channels**, so it can combine current, charge and age (the interaction
-  current × age).
-- **Head:** a linear layer on the last time step of the last convolution = the prediction for the target time $t$.
+**Why a CNN (L9)?** The voltage drop depends on current × resistance × age, and after each step the voltage relaxes.
+A CNN slides the same small filters over the window, so it recognises a current step wherever it happens, with few
+parameters. **Causal** padding: the output at time t uses only inputs up to t. The last layer turns the features at
+time t into one voltage. We use the causal 1D-CNN of notebook 09a.
 
-**Starting configuration** (cell "SET HERE: network architecture" below): depth $d$ = 3, kernel $k$ = 5, 16 filters, no dropout → $R$ = 13
-time steps. This covers the current
-step and the relaxation after it (plot 2(d)). Window length, kernel, depth and filters are tuned later with
-cross-validation, **one change at a time** (09b).
-
-*Runtime:* one training takes roughly 20–60 s on a Colab CPU; a GPU runtime (Runtime → Change runtime type) is faster.
+**Start configuration:** kernel size k = 5, depth d = 3 conv layers, 16 filters, no dropout. The receptive field
+(how far back the CNN can see) is 13 time steps (L9). Window, k, d and filters are tuned in section 6, one change at a
+time (NB 09b).
 """)
 code(r"""
 # ===== SET HERE: network architecture =====
@@ -86,21 +74,10 @@ print("trainable parameters:", count_parameters(CNNRegressor(**{k: BASE_CONFIG[k
 md(r"""
 ## 4.1 Training
 
-- **Standardization** of every input channel and of the target with the mean and standard deviation of the
-  **training packs only** (the validation and test packs must not influence the preprocessing, otherwise information
-  leaks).
-- **Loss:** mean squared error (MSE) on the standardized cell-mean voltage. **Optimizer:** Adam with start learning
-  rate `HP["lr"]` and mini-batches of `HP["batch_size"]` samples.
-- **Learning-rate schedule (`ReduceLROnPlateau`):** if the validation loss has not improved for `HP["lr_patience"]`
-  epochs, the learning rate is multiplied by `HP["lr_factor"]`. Our first run (fixed learning rate, at most 25
-  epochs) had jumpy learning curves and was still improving at the last epoch; more epochs and smaller steps late in
-  training should help with both.
-- **Early stopping** as in 09a: after every epoch we compute the loss on the validation packs. If it has not improved
-  for `HP["patience"]` epochs (at most `HP["max_epochs"]`), we stop and restore the weights of the best epoch. This
-  prevents overfitting without having to guess the number of epochs.
-- Besides the MSE we also store the **RMSE in mV** per epoch: the same information, but in a unit we can compare with
-  the anomaly (40–90 mV). This is our counterpart of the "accuracy" curve of a classifier.
-- Seeds for numpy, random and torch are fixed, so a run is reproducible (on the same hardware).
+As in NB 09a: inputs and target standardized with training-pack statistics only; MSE loss; Adam; the learning rate is
+halved when the validation loss stops improving; **early stopping** keeps the weights of the best epoch. We also log
+the RMSE in mV, which we can compare with the size of the anomaly (40–90 mV). Seeds are fixed, so a run is
+reproducible.
 """)
 code(r"""
 def set_seed(seed):
@@ -209,14 +186,8 @@ print(f"RMSE of the cell residuals (cycles without early stop): "
 md(r"""
 ## Key plot: learning curves and prediction
 
-**Why this plot?** Before we use the residual as an anomaly score we must trust the model on healthy data.
-- **(a)** Learning curves: does the training converge? Are training and validation loss close (no overfitting)? Where
-  did early stopping stop? The grey steps show when the learning rate was reduced.
-- **(b)** Predicted vs. measured cell-mean voltage on the validation packs (never used for the weights). Points on the
-  diagonal = perfect prediction. Where are the largest errors?
-- **(c), (d)** One late cycle (90): the 10 measured cells and the CNN prediction (black dashed), for a healthy
-  validation pack and for an abnormal test pack. The cell with the most negative mean residual is red. The model is
-  the same in both panels; it never saw an abnormal pack.
+(a) Learning curves, (b) predicted vs. measured voltage on the validation packs, (c), (d) one late cycle (90) of a
+healthy validation pack and of an abnormal pack with the CNN prediction.
 """)
 code(r"""
 EXAMPLE_CYCLE = 90
@@ -272,13 +243,10 @@ plt.tight_layout()
 plt.show()
 """)
 md(r"""
-## Think
-- (a): Is there a gap between training and validation loss? Did early stopping stop at the minimum, or would more
-  epochs help?
-- (b): Is the error the same for all voltages and all cycles (colours)? Where is the prediction worst, and why could
-  that be (start of the cycle, end of discharge, steep part of the OCV curve)?
-- (c), (d): Is the remaining error of the model small compared with the anomaly (40–90 mV in late cycles)? Does the
-  prediction follow the healthy (blue) cells in the abnormal pack, so that the red cell stands out?
-- Remember L9: a *better prediction* is not automatically a *better detector*. We will choose the final
-  configuration by detection quality, not by RMSE.
+**What we see**
+- (a) Training and validation loss fall together, no overfitting; early stopping keeps the best epoch.
+- (b) Validation RMSE about 10 mV. The largest errors are at low voltage in late cycles (end of discharge).
+- (c) In the healthy pack all cells stay close to the prediction. (d) In the abnormal pack the CNN follows the healthy
+  cells and cell 0 drops clearly below it, by much more than the model error. That negative residual is our score.
+- A better prediction is not automatically a better detector (L9), so section 6 chooses by detection quality.
 """)

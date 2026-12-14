@@ -1,22 +1,15 @@
 # Step 3b: with vs. without dropout (same layout as the lecture slide: error curve and loss curve per setting)
 
 md(r"""
-## 4.3 Does dropout help? Training with and without dropout
+## 4.3 Does dropout help?
 
-**Dropout (L9).** During training, every output of a convolution is set to 0 with probability $p$, and a different
-random subset in every mini-batch. The network cannot rely on single filters and has to learn redundant features.
-This acts as regularisation against **overfitting**: the typical sign of overfitting is that the training loss keeps
-falling while the validation loss stops falling or rises again (the gap between the curves grows).
-At prediction time dropout is switched off (`model.eval()`).
-
-**Experiment:** we train the same CNN twice, all other hyperparameters equal, same seed:
-once with `dropout = 0` and once with `dropout = HP["dropout_compare"]`. Only one thing changes (09b: one change at a
-time). Note: we measure the training loss in evaluation mode (dropout off), so both curves are comparable.
+Dropout (L9) switches off random neurons during training and acts against overfitting. We train the same CNN once
+without dropout and once with dropout 0.2, everything else equal (one change at a time, NB 09b).
 
 ## Key plot: learning curves with and without dropout
 
-Left: RMSE in mV per epoch (our counterpart of the accuracy curve; lower is better). Right: MSE loss
-(standardized target). Top: without dropout, bottom: with dropout.
+Top: without, bottom: with dropout. Left: RMSE in mV (our counterpart of the accuracy curve, lower is better).
+Right: MSE loss.
 """)
 code(r"""
 # ===== SET HERE: dropout value to compare with "no dropout" =====
@@ -53,11 +46,9 @@ plt.tight_layout()
 plt.show()
 """)
 md(r"""
-## Think
-- Without dropout: does the gap between train and valid grow over the epochs (overfitting), as on the lecture slide?
-- With dropout: is the validation error lower, the same, or higher? Did the training need more epochs?
-- Our model has only a few thousand parameters and 60 000 training samples. Is overfitting likely at all? What is
-  the larger risk for our anomaly detector: a model that is too flexible, or one that is not flexible enough?
-- We keep the dropout value that gives the lower validation error; the final choice is made together with the other
-  hyperparameters by detection quality.
+**What we see**
+- Without dropout the validation RMSE reaches about 10 mV, and training and validation stay close: there is hardly any
+  overfitting to prevent (small network, about 60 000 training windows).
+- With dropout both curves lie on top of each other but at about 17 mV, clearly worse.
+- **Decision: no dropout.**
 """)

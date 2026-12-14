@@ -3,21 +3,14 @@
 md(r"""
 # 3. Input and target of the regression
 
-**Idea (L7, regression residual).** We learn a function $f$ that predicts the voltage of a healthy cell at time $t$
-from what happened before:
-
-$$\hat V(t) = f\big(\text{inputs at } t-L+1, \dots, t\big), \qquad r_c(t) = V_c(t) - \hat V(t)$$
-
-$L$ is the **window length**. A cell that ages faster has a larger internal resistance, so under load its voltage is
-lower than predicted and the residual $r_c(t)$ becomes negative.
+The CNN predicts the voltage of a healthy cell at time t from a window of the last L time steps (L7, regression
+residual). Measured minus predicted voltage is the residual; it becomes negative for a cell that ages faster.
 
 ## 3.1 Train / validation split by pack
 
-We split the 10 normal train_val packs into 8 training packs and 2 validation packs. **Always by pack, never by
-cycle:** cycles of the same pack are very similar, so a cycle split would let the model see almost the same data in
-training and validation (leakage). The validation packs are used for early stopping of the CNN and later for the
-threshold. We use the same folds as the rest of the group: `KFold(5, shuffle=True, random_state=42)` over the packs.
-Here we work with the first fold; the other folds come in the hyper-parameter search.
+We split the 10 training packs into 8 for training and 2 for validation, always **by pack** (cycles of one pack are
+too similar, a cycle split would leak). Same folds as the group: `KFold(5, shuffle=True, random_state=42)`. Here we
+use fold 0; all 5 folds come in section 6.
 """)
 code(r"""
 from sklearn.model_selection import KFold
@@ -35,29 +28,15 @@ print("validation packs:", [str(names_trv[p]) for p in val_packs])
 md(r"""
 ## 3.2 The three input channels
 
-Plot 2(c) showed that the current alone does not determine the voltage. We therefore give the CNN three channels at
-every position of the window:
+Plot 2(c) showed that the current alone is not enough. At every position of the window the CNN gets:
+- **current I**: the load and its steps;
+- **removed charge Q** (running sum of the current in the cycle): the state of charge;
+- **cycle number**: the age.
 
-| channel | meaning | why |
-|---|---|---|
-| $I(t)$ | pack current in A | the $I \cdot R$ drop and the reaction to each step (plot 2(d): one step delay) |
-| $Q(t) = \sum_{\tau \le t} I(\tau)$ | removed charge since the start of the cycle (A × time step) | the state of charge: the open-circuit voltage falls as the cell empties (spread inside one colour in 2(c)) |
-| cycle number | 0 … 99 | the age: resistance and capacity change over life (colour order in 2(c)) |
+The CNN does **not** get the cell index (the faulty cell is always cell 0, a shortcut) or the other cells' voltages.
 
-**What we do *not* give the CNN:** the cell index (the faulty cell is always cell 0, a shortcut) and the voltages of
-the other cells (the model should describe a healthy cell from the load alone).
-
-**Window length $L$ (`HP["window"]`, start value 20).** The long history is already summarised in $Q$, so the window only has
-to show the short-term dynamics: the current step (about 10 time steps) and the one before, with the relaxation.
-$L$ is a hyper-parameter: we test 10, 20 and 40 later with cross-validation, together with kernel size and depth,
-because the CNN can only use inputs inside its receptive field.
-
-**Start of the cycle.** For the first time steps the window reaches back before the cycle. We fill these positions
-with "at rest": $I = 0$, $Q = 0$, same cycle number. Time step 0 itself is the rested voltage before the current is
-applied, so we do not use it as a target ($t \ge 1$).
-
-**Early-stop cycles** (current drops to 0 A before the end) are removed from training: the model should not learn
-these special cases as normal. We still score them later.
+The window length L starts at 20 and is tuned in section 6. Before the start of a cycle the window is filled with
+"at rest" (I = 0, Q = 0). Early-stop cycles are removed from training, but scored later.
 """)
 code(r"""
 # ===== SET HERE: input window =====
@@ -106,15 +85,9 @@ print("early-stop cycles removed from training:", early_stop_mask(I_trv, train_p
 md(r"""
 ## 3.3 One model for all cells: the target is the cell-mean voltage
 
-All 10 cells of a pack get exactly the same input (same current, same $Q$, same cycle). The CNN can therefore only
-predict *one* voltage per time step, the voltage of a "typical healthy cell". If we trained on all 10 cells, the mean
-squared error would be
-
-$$\frac{1}{10}\sum_{c=1}^{10} \big(V_c - \hat V\big)^2 = \big(\bar V - \hat V\big)^2 + \underbrace{\frac{1}{10}\sum_c (V_c - \bar V)^2}_{\text{does not depend on the model}}$$
-
-so it is minimal when $\hat V$ hits the **mean voltage of the cells** $\bar V$. Training on $\bar V$ gives the same
-model with 10× fewer samples. In the training packs all cells are healthy, so $\bar V$ is a healthy voltage.
-The residual is computed later for every cell separately.
+All 10 cells of a pack get the same input, so the CNN can only predict one voltage per time step. Training on all 10
+cells gives the same model as training on their mean voltage, so we use the mean (10× fewer samples). The residual is
+then computed for every cell separately.
 """)
 code(r"""
 def training_rows(X, Y, I, packs):
@@ -134,14 +107,8 @@ print("validation samples:", Xr_val.shape, yr_val.shape)
 md(r"""
 ## Key plot: what the CNN sees
 
-**Why this plot?** Before building the network we check that the windows are built correctly (no look into the
-future, correct padding at the start of the cycle) and that the three channels carry the information we expect.
-
-- **(a)** One cycle of a training pack: current (black) and cell-mean voltage (blue). Three example target times
-  $t$ are marked; the shaded area is the window of $L$ steps the CNN sees to predict the voltage at $t$ (red dot).
-- **(b)–(d)** The three channels of these windows. The last position of each window is the target time.
-- **(e)** Why we standardize the channels later: the raw ranges are very different ($I$ up to 5, $Q$ up to a few
-  hundred, cycle up to 99).
+(a) One cycle with three example windows (shaded) and their target voltage (red dot). (b)–(d) The three input
+channels inside these windows; position 0 is the target time.
 """)
 code(r"""
 EXAMPLE_PACK, EXAMPLE_CYC = 0, 50                       # first training pack, a middle cycle
@@ -191,12 +158,9 @@ for ch in range(3):
 print(f"    target: cell-mean voltage [mV]  min {yr_train.min():7.1f}   mean {yr_train.mean():7.1f}   max {yr_train.max():7.1f}")
 """)
 md(r"""
-## Think
-- (a), (b): For $t = 5$ the window reaches back before the cycle. Is the padding ($I = 0$) what the cell really
-  experienced? Does any window contain a position *after* $t$?
-- (c): $Q$ grows during the cycle. Two windows with the same current pattern but different $Q$ should give different
-  voltages. Can you see this in (a)?
-- (d): The cycle number is constant inside a window. Why is it still useful as a sequence channel and not only as an
-  extra number?
-- (e): What would happen in training if we did not standardize the channels?
+**What we see**
+- Every window ends at the target time: the CNN never sees the future.
+- At t = 5 the window reaches back before the cycle and is filled with "at rest" (current 0).
+- Q separates windows with the same current but a different state of charge; the cycle number is constant inside a
+  window and gives the age.
 """)
