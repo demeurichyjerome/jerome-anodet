@@ -5,11 +5,20 @@ md(r"""
 
 Only now are the test packs used, once, with the frozen setting. The evaluation functions are copied unchanged from
 the Model 0/1 notebooks: confusion matrix per pack, first alarm, AMOC.
+
+We evaluate two variants to see what the nested CV brings:
+1. **with nested CV**: limit h × margin 1.16 (our final setting, section 7.1);
+2. **without nested CV**: limit h from the simple CV only (sections 5 to 7), no margin.
+
+k, B, σ(n) and the CUSUM scores are the same; only the alarm limit differs.
 """)
 code(r"""
+# ---- test packs: used once from here on ----
 S_test = cusum(standardize(d_test, sigma_all), HP["k"], cut_test)
 test_raw, worst_cell = pack_score(S_test)
-test_scores = {"CUSUM": test_raw / H_FINAL}                       # normalized: alarm if > 1
+test_scores = {"with nested CV (h × 1.16)": test_raw / H_FINAL,     # normalized: alarm if > 1
+               "without nested CV (h)": test_raw / H}
+VARIANT_COLOURS = [TEAL, ORANGE]
 """)
 code(r"""
 # ===== Reusable evaluation functions (copied unchanged from the Model 0 / Model 1 notebooks) =====
@@ -81,35 +90,39 @@ results = pd.DataFrame(rows)
 results.round(1)
 """)
 md(r"""
-## Key plot: test scores against h, and AMOC curve
+## Key plot: test scores against both limits, and AMOC curve
 
-(a) The 10 test packs against the frozen limit h. (b) AMOC: for every possible limit, false alarms on normal test
-cycles (x) vs. mean first alarm of the abnormal packs (y); the dot is our operating point.
+(a) The 10 test packs against the two frozen limits (log scale). (b) AMOC: for every possible limit, false alarms on
+normal test cycles (x) vs. mean first alarm of the abnormal packs (y). Both variants have the same scores, so they
+share one curve and differ only in their operating point (dot).
 """)
 code(r"""
 fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(names_test)):
     ax.plot(cycles, test_raw[i], color=ORANGE if y_test[i] else GREY, lw=1, alpha=0.8)
-ax.axhline(H_FINAL, color=TEAL, lw=2, label=f"h × margin = {H_FINAL:.2f}")
+ax.axhline(H_FINAL, color=TEAL, lw=2, label=f"with nested CV: h × 1.16 = {H_FINAL:.2f}")
+ax.axhline(H, color=TEAL, lw=1.5, ls="--", label=f"without nested CV: h = {H:.2f}")
 ax.plot([], [], color=ORANGE, label="abnormal test packs"); ax.plot([], [], color=GREY, label="normal test packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score = largest S"); ax.set_title("(a) Test packs", loc="left")
-ax.set_yscale("symlog", linthresh=1); ax.set_ylim(bottom=0); ax.legend()
+ax.set_yscale("symlog", linthresh=1); ax.set_ylim(bottom=0); ax.legend(fontsize=8)
 plot_amoc({n: amoc_curve(s, y_test) for n, s in test_scores.items()},
-          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=[TEAL], ax=axes[1])
+          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=VARIANT_COLOURS, ax=axes[1])
 axes[1].set_title("(b) AMOC", loc="left")
 plt.tight_layout(); save(fig, "step8_test_amoc"); plt.show()
 """)
 md(r"""**What we see**
-- All 5 abnormal packs are flagged and no normal pack (5 TP, 0 FP), first alarms at cycles 15, 14, 15, 16 and 14
-  (mean 14.8). After the alarm their S keeps growing to 40 to 130, 17 to 55 times the limit: the drift lasts and
+- **With nested CV** (h × 1.16 = 2.38): 5 TP, 0 FP; first alarms at cycles 15, 14, 15, 16 and 14 (mean 14.8).
+- **Without nested CV** (h = 2.05): 5 TP, 2 FP; first alarms at cycles 14, 14, 15, 15 and 14 (mean 14.4); the two
+  normal packs test_normal_05 (cycle 38) and test_normal_04 (cycle 75) cross h once, 0.4 % of normal test cycles.
+- The margin removes both false alarms and costs 0.4 cycles of earliness. It holds only just: the two normal peaks
+  reach 0.94 and 0.98 of the higher limit.
+- After the alarm the abnormal packs keep growing to S = 40 to 130, 17 to 55 times the limit: the drift lasts and
   CUSUM adds it up.
-- The highest normal test packs (test_normal_04 around cycle 75, test_normal_05 around cycle 38) reach 0.98 and 0.94
-  of the limit: without the margin of 1.16 both would have been false alarms. The margin from the nested CV holds, but
-  only just.
 - (b) The AMOC is almost flat: at 0 % false alarms the mean first alarm is 14.8, at ≤ 1 % 13.4. The abnormal packs
-  rise so steeply after cycle 12 that the exact h hardly changes the first alarm.
-- The margin costs little earliness: without it the mean first alarm would be 14.4 instead of 14.8.""")
+  rise so steeply after cycle 12 that the exact limit hardly changes the first alarm; what the limit decides is the
+  false alarms.""")
+
 md(r"""
 ## Which cell, and when did the change start?
 
@@ -123,7 +136,7 @@ abn = np.where(y_test == 1)[0]
 fig, axes = plt.subplots(1, len(abn), figsize=(17, 3.4), sharey=True)
 rows = []
 for ax, i in zip(axes, abn):
-    fa = first_alarms(test_scores["CUSUM"][[i]], 1)[0]
+    fa = first_alarms(test_scores["with nested CV (h × 1.16)"][[i]], 1)[0]
     cell = worst_cell[i, fa - 1] if fa <= n_cycles else None
     for c in range(n_cells):
         ax.plot(cycles, S_test[i, :, c], color=ORANGE if c == cell else GREY, lw=1.5 if c == cell else 0.7)
@@ -159,19 +172,19 @@ display(summary)
 
 fig, (ax_t, ax) = plt.subplots(1, 2, figsize=(15, 4.6), gridspec_kw={"width_ratios": [1, 1.4]})
 ax_t.axis("off")
-ax_t.set_title("Model 4: CUSUM on the test packs", loc="left", color=ORANGE, fontsize=14, fontweight="bold")
+ax_t.set_title("Model 4: CUSUM with and without nested CV", loc="left", color=ORANGE, fontsize=14, fontweight="bold")
 table = ax_t.table(cellText=summary.reset_index().values,
                    colLabels=["variant", "AUROC\nper pack", "AUROC\nper cycle", "first alarm\nat h", "first alarm\n≤ 1 % FA"],
                    loc="center", cellLoc="center")
 table.auto_set_font_size(False); table.set_fontsize(11); table.scale(1, 2.2)
 plot_amoc({n: amoc_curve(s, y_test) for n, s in test_scores.items()},
-          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=[TEAL], ax=ax)
+          {n: amoc_point(s, y_test, 1) for n, s in test_scores.items()}, colours=VARIANT_COLOURS, ax=ax)
 ax.plot([], [], "o", color=DARK, label="operating point (h from cross-validation)")
 ax.legend(fontsize=10)
 ax.set_title("AMOC: earliness vs false alarms (Model 4: CUSUM)", fontweight="bold")
 plt.tight_layout(); save(fig, "step8_summary_amoc"); plt.show()
 """)
-md(r"""**What we see:** per pack CUSUM reaches AUROC = 1; per cycle 0.94, the same level as Model 3 (0.92 and 0.94). As
+md(r"""**What we see:** both variants have the same scores, so the same AUROC (1.0 per pack, 0.94 per cycle, the same level as Model 3); they differ only in the operating point (first alarm 14.8 vs. 14.4, 0 vs. 2 false-alarm packs). As
 for the other models the ROC values cannot show the difference that matters: how early, at which false-alarm rate.""")
 md("## Export for the group comparison")
 code(r"""
@@ -184,7 +197,8 @@ md(r"""# 9. Summary and discussion
 
 - **Result:** with k = 2.5, B = 10, h from held-out healthy packs and a margin of 1.16 from the nested CV
   (no synthetic faults) CUSUM flags all 5 abnormal packs at cycle 14 to 16 (mean 14.8) and no normal pack, always
-  points to cell 0 and gives the start of the change (cycle 11 to 13).
+  points to cell 0 and gives the start of the change (cycle 11 to 13). Without the nested-CV margin the alarms come
+  0.4 cycles earlier (mean 14.4) but 2 of 5 normal packs get one short false alarm each.
 - **Main message:** CUSUM is built for a small, lasting shift. On our data healthy cells also drift slowly and
   steadily away from their start, so a small tolerance k adds up healthy drift and forces a very high h. The
   expected-delay rule (δ = 3, healthy data only) chose a large k = 2.5, which makes CUSUM close to a threshold with
