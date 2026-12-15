@@ -10,26 +10,15 @@ packs, the pack itself never contributes. This gives 10 held-out healthy pack sc
 Model 3. A per-age limit is not needed: the age is already handled by σ(n), and S is a sum, not one cycle.
 """)
 code(r"""
-def heldout_scores(k, B=None, fault=None):
-    # 5-fold CV. Returns the held-out healthy pack scores (10, cycles) and, if fault is given,
-    # the scores of the same held-out packs with a synthetic fault (section 6)
+def heldout_scores(k, B=None):
+    # 5-fold CV. Returns the held-out healthy pack scores (10, cycles); sigma(n) of each fold from its 8 training packs
     B = HP["baseline"] if B is None else B
     clean = np.zeros((n_packs, n_cycles))
-    faulty = np.zeros((n_packs, n_cycles))
     for f, (tr, va) in enumerate(folds):
         d = change_since_start(x_trv, B)
         sig = sigma_per_age(d, cut_trv, tr)
         clean[va] = pack_score(cusum(standardize(d[va], sig), k, cut_trv[va], start=B))[0]
-        if fault is not None:
-            d_f = change_since_start(cell_feature(I_trv[va], fault(f, va)), B)
-            faulty[va] = pack_score(cusum(standardize(d_f, sig), k, cut_trv[va], start=B))[0]
-    return (clean, faulty) if fault is not None else clean
-
-
-def first_alarm_cycle(score, h):
-    # score: (packs, cycles) -> first cycle (1-based) with score > h, n_cycles + 1 if never
-    above = score > h
-    return np.where(above.any(axis=1), above.argmax(axis=1) + 1, n_cycles + 1)
+    return clean
 
 
 def loo_false_alarms(clean):
@@ -61,121 +50,109 @@ enough to push h up, and a high h delays every alarm. The estimated false-alarm 
 because h is so high. Section 6 checks whether a larger tolerance k helps.
 """)
 md(r"""
-# 6. Choosing the tolerance k
+# 6. Choosing the tolerance k with healthy data only
 
-**Problem.** k decides which shift CUSUM looks for, but we have no faulty training data to measure how early an
-anomaly is found, and the test packs must stay untouched.
+**Problem.** k decides which shift CUSUM looks for, but all training packs are healthy and the test packs must stay
+untouched, so we cannot measure how early a real anomaly is found. We also do not want to build artificial faults
+into our packs.
 
-**Solution (L12, physics-informed augmentation, as in Model 3 v15).** In every held-out pack one random cell gets an
-extra, slowly growing resistance (0 → 20 mΩ over the 100 cycles): its voltage drops by ΔR(n) · I. This mimics a
-faster-aging cell. h always comes from the **clean** held-out packs (section 5); the synthetic fault is used only to
-compare the candidates.
+**Idea: expected delay from the CUSUM formula.** If a cell lies lastingly δ healthy σ below its start, S grows by
+δ − k per cycle. With the alarm limit h from the healthy packs (section 5), the alarm comes after about
 
-**Metrics** (5-fold CV, one change at a time, as in NB 09b):
-- **first alarm** of the 10 faulty held-out packs (mean ± std; lower = better);
+delay ≈ h / (δ − k) + 1 cycles (only if δ > k; for δ ≤ k S does not grow and the shift is never found).
+
+δ is a **design choice**, set by hand once: the smallest lasting shift we want to find. We take δ = 3, a cell 3
+healthy σ below its start is clearly outside the healthy range (in the healthy packs z is mostly between −2 and 2,
+plot 4(a)). h depends on k and comes from the 5-fold CV on healthy packs only, so everything here uses healthy data.
+
+**Metrics** (one change at a time, as in NB 09b):
+- **expected delay** for the shift δ (lower = better);
 - **estimated false alarms** on a new healthy pack (leave one pack out, % of cycles; lower = better).
+
+The baseline length B stays at 10 (section 3): without faulty data there is no criterion that would rank it.
 """)
 code(r"""
-# ===== SET HERE: size of the synthetic fault =====
-HP["delta_r_max"] = 0.020    # extra resistance of the faulty cell in the last cycle, in Ohm (20 mOhm)
+# ===== SET HERE: smallest lasting shift we want to find, in healthy sigma =====
+HP["delta"] = 3.0
 """)
 code(r"""
-def inject_fault(fold, packs):
-    # copy of V_trv[packs] where one random cell per pack gets a growing extra resistance
-    Vf = V_trv[packs].copy()
-    I_prev = np.concatenate([np.zeros_like(I_trv[packs][:, :, :1]), I_trv[packs][:, :, :-1]], axis=2)   # I(t-1)
-    delta_r = HP["delta_r_max"] * np.arange(n_cycles) / (n_cycles - 1)                                 # per cycle
-    fault_cells = np.random.default_rng(SEED + fold).integers(0, n_cells, size=len(packs))
-    for i, cell in enumerate(fault_cells):
-        Vf[i, :, :, cell] -= delta_r[:, None] * I_prev[i]
-    return Vf
+def expected_delay(h, k, delta):
+    # cycles until S > h for a lasting shift delta (in healthy sigma); inf if delta <= k (never found)
+    return np.floor(h / (delta - k)) + 1 if delta > k else np.inf
 
 
-def run_candidates(configs):
-    # configs: {label: (k, B)} -> per candidate: h, first alarms of the faulty packs, estimated false alarms
+def run_candidates(ks, B=None):
+    # ks: tolerances -> per k: h from the held-out healthy packs, estimated false alarms, held-out scores
     out = {}
-    for label, (k, B) in configs.items():
-        clean, faulty = heldout_scores(k, B, fault=inject_fault)
-        h = clean.max()
-        out[label] = {"k": k, "B": B, "h": h, "first": first_alarm_cycle(faulty, h), "fa": loo_false_alarms(clean),
-                      "clean": clean}
+    for k in ks:
+        clean = heldout_scores(k, B)
+        out[k] = {"h": clean.max(), "fa": loo_false_alarms(clean), "clean": clean}
     return out
 
 
-def plot_experiment(res, title):
-    labels = list(res)
-    fig, axes = plt.subplots(1, 2, figsize=(12, 3.8))
-    first = np.array([res[l]["first"].mean() for l in labels]); sd = np.array([res[l]["first"].std() for l in labels])
-    axes[0].errorbar(range(len(labels)), first, yerr=sd, fmt="o", color=TEAL, capsize=5)
-    axes[0].set_ylabel("first alarm, synthetic fault [cycle]")
-    axes[1].plot(range(len(labels)), [res[l]["fa"] for l in labels], "o", color=ORANGE, ms=8)
+def plot_experiment(res, deltas, title):
+    ks = list(res)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+    for delta, col, lw in zip(deltas, [GREY, TEAL, DARK], [1, 2.5, 1]):
+        d = [expected_delay(res[k]["h"], k, delta) for k in ks]
+        axes[0].plot(range(len(ks)), np.where(np.isinf(d), np.nan, d), "o-", color=col, lw=lw,
+                     label=f"δ = {delta}" + (" (chosen)" if delta == HP["delta"] else ""))
+        for x, v in enumerate(d):
+            if np.isinf(v):
+                axes[0].plot(x, 1, "x", color=col, ms=9)
+    axes[0].set_yscale("log"); axes[0].set_ylabel("expected delay [cycles], x = never")
+    axes[0].legend(fontsize=9)
+    axes[1].plot(range(len(ks)), [res[k]["fa"] for k in ks], "o", color=ORANGE, ms=8)
     axes[1].set_ylabel("est. false alarms, new healthy pack [%]")
     for ax in axes:
-        ax.set_xticks(range(len(labels)), labels); ax.grid(alpha=0.3)
+        ax.set_xticks(range(len(ks)), [f"k = {k}" for k in ks]); ax.grid(alpha=0.3)
     fig.suptitle(title)
     plt.tight_layout(); plt.show()
-    table = pd.DataFrame({"h": [res[l]["h"] for l in labels], "first alarm mean": first, "first alarm std": sd,
-                          "never alarmed": [(res[l]["first"] > n_cycles).sum() for l in labels],
-                          "est. false alarms [%]": [res[l]["fa"] for l in labels]}, index=labels)
+    table = pd.DataFrame({"h": [res[k]["h"] for k in ks],
+                          **{f"delay δ = {dl}": [expected_delay(res[k]["h"], k, dl) for k in ks] for dl in deltas},
+                          "est. false alarms [%]": [res[k]["fa"] for k in ks]}, index=[f"k = {k}" for k in ks])
     display(table.round(1))
     return fig
 """)
-md("## 6.1 Experiment 1: tolerance k")
+md("## 6.1 Experiment: tolerance k")
 code(r"""
-CANDIDATES = [0.5, 1.0, 2.0, 2.5, 3.0, 4.0]          # <- SET HERE: tolerances k to compare
-exp_k = run_candidates({f"k = {k}": (k, HP["baseline"]) for k in CANDIDATES})
-save(plot_experiment(exp_k, "Experiment 1: tolerance k (5-fold CV, synthetic fault 20 mΩ)"), "step6_exp_k")
+CANDIDATES = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]          # <- SET HERE: tolerances k to compare
+exp_k = run_candidates(CANDIDATES)
+save(plot_experiment(exp_k, [2.0, HP["delta"], 4.0],
+                     f"Tolerance k: expected delay from h (healthy CV), δ = {HP['delta']} chosen"), "step6_exp_k")
 """)
-md(r"""**What we see:** with k ≤ 1 the healthy drifting cells build up S of 110 to 155, so h is high and the synthetic fault
-is found only around cycle 70 to 74. From k = 2 on h falls fast: k = 2.5 gives h = 2.1, the earliest synthetic alarm
-(41.9 ± 31.1) and 0.1 % estimated false alarms; k = 3 and 4 are about the same (44.4 and 48.5). The large spread comes
-from the random fault cell: 2 of the 10 faulty packs are never alarmed with any k, because there the 20 mΩ fault is
-smaller than the healthy drift of that cell. We take **k = 2.5**. Meaning: S only grows when a cell lies more than
-2.5 healthy σ below its start, so on our data CUSUM works close to a threshold with a short memory.""")
+md(r"""**What we see:** h falls steeply with k: 154.5 at k = 0.5, 66.5 at k = 1.5, 23.9 at k = 2 and only 2.1 at
+k = 2.5, because a larger tolerance stops the healthy drifting cells from adding up. For the chosen δ = 3 the expected
+delay therefore drops from 62 cycles (k = 0.5) to 24 (k = 2) and 5 (k = 2.5); k = 3 can never find a shift of 3σ.
+k = 2.5 also has the lowest estimated false alarms (0.1 %; k = 1.5 and 2 reach 2.1 and 3.7 %). We take **k = 2.5**.
+The choice depends on δ: for δ = 2 only k ≤ 1.5 can find the shift and k = 0.5 is best (104 cycles); for δ = 4 k = 2.5
+and 3 are equal (2 cycles). Meaning of k = 2.5: S only grows when a cell lies more than 2.5 healthy σ below its start,
+so on our data CUSUM works close to a threshold with a short memory.""")
 code(r"""
 # ===== ENTER BY HAND: best tolerance k from the plot above =====
 CHOSEN_K = 2.5
+HP["k"] = CHOSEN_K
 """)
 md(r"""
-## 6.2 Experiment 2: baseline length B
-
-A short baseline is noisy (the start level of a cell is estimated from few cycles); a long baseline starts the
-watch later and may already contain the beginning of the drift.
-""")
-code(r"""
-CANDIDATES = [5, 10, 20]                          # <- SET HERE: baseline lengths to compare
-exp_b = run_candidates({f"B = {B}": (CHOSEN_K, B) for B in CANDIDATES})
-save(plot_experiment(exp_b, f"Experiment 2: baseline length B (k = {CHOSEN_K})"), "step6_exp_b")
-""")
-md(r"""**What we see:** the three baselines are close: B = 5 gives 45.3 ± 29.2, B = 10 41.9 ± 31.1 and B = 20 40.9 ± 23.7,
-with 0.2, 0.1 and 0.5 % estimated false alarms. The error bars overlap. B = 20 is a little earlier on the synthetic
-fault but watches a cell only from cycle 21 on and has more false alarms. We keep **B = 10**.""")
-code(r"""
-# ===== ENTER BY HAND: best baseline length B from the plot above =====
-CHOSEN_B = 10
-HP["k"], HP["baseline"] = CHOSEN_K, CHOSEN_B
-""")
-md(r"""
-**Limitation:** the synthetic fault (20 mΩ, linear) only adds resistance and is a guess of the real anomaly. It is
-used only to compare k and B; the alarm limit itself comes from clean healthy packs.
+**Limitation:** the expected delay assumes a constant shift of δ from the start of the watch; a real faster-aging cell
+drifts slowly, so the real delay is longer. It is used only to rank k. The choice depends on δ, which we set by hand.
 
 # 7. Final setting, frozen before testing
 
 - σ(n) from all 10 training packs; the baseline of every test cell from its own first B cycles;
-- h = highest held-out healthy pack score with the chosen k and B (section 5), no margin;
+- h = highest held-out healthy pack score with the chosen k (section 5), no margin;
 - an alarm is "score / h > 1", the same normalization as in Model 0, 1 and 3.
 
-**Overlap of the validation data:** the same held-out packs were used to choose k and B (with the synthetic fault)
-and to set h. A clean separation would need nested cross validation; the untouched test packs in section 8 check
-whether the setting holds.
+**Overlap of the validation data:** the same held-out packs were used to choose k and to set h. A clean separation
+would need nested cross validation; the untouched test packs in section 8 check whether the setting holds.
 """)
 code(r"""
-final = run_candidates({"final": (HP["k"], HP["baseline"])})["final"]
+final = exp_k[HP["k"]]
 cv_scores, H = final["clean"], final["h"]
 sigma_all = sigma_per_age(change_since_start(x_trv), cut_trv, np.arange(n_packs))
 print(f"final: k = {HP['k']}, B = {HP['baseline']}, h = {H:.1f}")
 print(f"estimated false alarms on a new healthy pack: {final['fa']:.1f} % of cycles")
-print(f"synthetic fault: first alarm {final['first'].mean():.1f} ± {final['first'].std():.1f}")
+print(f"expected delay for a shift of {HP['delta']} sigma: {expected_delay(H, HP['k'], HP['delta']):.0f} cycles")
 
 fig, ax = plt.subplots(figsize=(9, 4))
 for p in range(n_packs):

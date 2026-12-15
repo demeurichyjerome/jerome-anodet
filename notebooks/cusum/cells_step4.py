@@ -182,18 +182,20 @@ print("saved results/scores_model4_CUSUM.npz")
 """)
 md(r"""# 9. Summary and discussion
 
-- **Result:** with k = 2.5, B = 10 and h from held-out healthy packs (no margin) CUSUM flags all 5 abnormal packs at
+- **Result:** with k = 2.5, B = 10 and h from held-out healthy packs (no margin, no synthetic faults) CUSUM flags all 5 abnormal packs at
   cycle 14 to 15 (mean 14.4) and always points to cell 0; it also gives the start of the change (cycle 11 to 13).
   2 of 5 normal packs get one short false alarm each, just above h (0.4 % of normal test cycles).
 - **Main message:** CUSUM is built for a small, lasting shift. On our data healthy cells also drift slowly and
-  steadily away from their start, so a small tolerance k adds up healthy drift and forces a very high h. The CV chose
-  a large k = 2.5, which makes CUSUM close to a threshold with a short memory.
+  steadily away from their start, so a small tolerance k adds up healthy drift and forces a very high h. The
+  expected-delay rule (δ = 3, healthy data only) chose a large k = 2.5, which makes CUSUM close to a threshold with
+  a short memory.
 - **Assumptions that do not hold:** a constant healthy level (cells age) and independent values from cycle to cycle
   (a drifting cell stays low). Baseline per cell and σ per age repair part of this; the textbook ARL values do not
   apply, which is why h comes from the healthy packs.
 - **What CUSUM adds** over Model 0/1/3: a simple, explainable rule with an estimated start of the change; no
   training except σ(n).
-- **Limitations:** only 10 healthy packs for h; k and B chosen with a synthetic fault (20 mΩ, linear), which is a
-  guess of the real anomaly; the same held-out packs choose k and B and set h (no nested CV); the baseline assumes
+- **Limitations:** only 10 healthy packs for h; k chosen with
+  the expected delay for a constant shift δ = 3 set by hand (a real cell drifts slowly, and another δ gives another
+  k); B = 10 not tuned; the same held-out packs choose k and set h (no nested CV); the baseline assumes
   that every cell is healthy in its first 10 cycles; only a shift of the mean is seen, not a change of the curve shape.
 - **For the group comparison:** compare the AMOC numbers (first alarm 14.4, 0.4 % false alarms) with Model 1 and 3.""")
