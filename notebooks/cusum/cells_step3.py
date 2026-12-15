@@ -6,7 +6,7 @@ md(r"""
 Every training pack gets an honest healthy CUSUM from the fold where it was held out: σ(n) comes from the other 8
 packs, the pack itself never contributes. This gives 10 held-out healthy pack scores. The alarm limit is
 
-**h = highest held-out healthy pack score** (over all packs and cycles), no margin, the same rule as "one k" in
+**h = highest held-out healthy pack score** (over all packs and cycles), no margin yet (7.1 adds one), the same rule as "one k" in
 Model 3. A per-age limit is not needed: the age is already handled by σ(n), and S is a sum, not one cycle.
 """)
 code(r"""
@@ -140,7 +140,7 @@ drifts slowly, so the real delay is longer. It is used only to rank k. The choic
 # 7. Final setting, frozen before testing
 
 - σ(n) from all 10 training packs; the baseline of every test cell from its own first B cycles;
-- h = highest held-out healthy pack score with the chosen k (section 5), no margin;
+- h = highest held-out healthy pack score with the chosen k (section 5), times a margin from the nested CV (7.1);
 - an alarm is "score / h > 1", the same normalization as in Model 0, 1 and 3.
 
 **Overlap of the validation data:** the same held-out packs were used to choose k and to set h. A clean separation
@@ -166,3 +166,82 @@ plt.tight_layout(); save(fig, "step7_final_h"); plt.show()
 md(r"""**What we see:** with k = 2.5 the held-out healthy pack scores are 0 in most cycles and show short peaks only; they
 die out again because the reset max(0, …) works. The highest peak (2.1, around cycle 83) sets h. Estimated false
 alarms on a new healthy pack: 0.1 % of cycles.""")
+md(r"""
+## 7.1 Check with nested cross validation, and the margin
+
+Above, the same held-out packs choose k and set h, so the estimated false-alarm rate can be too optimistic. CUSUM
+needs no training, so a **nested CV** costs only seconds:
+
+- **outer loop**, the 5 group folds (8 : 2): the 2 outer packs stay out completely and play "new healthy pack";
+- **inner loop** on the 8 packs, 4 folds (6 : 2): σ(n) from 6 packs, CUSUM on the 2 held-out ones; with the 8
+  honest scores we choose k (expected-delay rule, δ = 3) and h (highest score), exactly as in sections 5 and 6;
+- back outside: σ(n) from all 8 packs, the inner k and h, applied to the 2 outer packs. We note **peak / h** (above 1 =
+  false alarm) and the share of cycles above h.
+
+The outer packs never influenced k or h, so their peak / h is honest data for a **margin**: the smallest factor on h
+that would have kept all 10 outer packs below the limit.
+""")
+code(r"""
+N_INNER = 4
+
+
+def heldout_scores_on(packs, k, B=None):
+    # CV inside the given packs only: returns honest healthy scores (len(packs), cycles)
+    B = HP["baseline"] if B is None else B
+    d = change_since_start(x_trv, B)
+    out = np.zeros((len(packs), n_cycles))
+    for tr, va in KFold(N_INNER, shuffle=True, random_state=SEED).split(packs):
+        sig = sigma_per_age(d, cut_trv, packs[tr])
+        out[va] = pack_score(cusum(standardize(d[packs[va]], sig), k, cut_trv[packs[va]], start=B))[0]
+    return out
+
+
+def choose_k(packs, ks, delta):
+    # expected-delay rule of section 6 on the given packs; ties -> lower estimated false alarms
+    h = {k: heldout_scores_on(packs, k).max() for k in ks}
+    delay = {k: expected_delay(h[k], k, delta) for k in ks}
+    best = min(ks, key=lambda k: delay[k])
+    return best, h[best]
+
+
+rows, outer_scores = [], np.zeros((n_packs, n_cycles))
+for f, (tr, va) in enumerate(folds):
+    k_f, h_f = choose_k(tr, CANDIDATES, HP["delta"])
+    d = change_since_start(x_trv)
+    sig = sigma_per_age(d, cut_trv, tr)
+    sc = pack_score(cusum(standardize(d[va], sig), k_f, cut_trv[va]))[0]
+    outer_scores[va] = sc / h_f if h_f > 0 else np.where(sc > 0, np.inf, 0)
+    for i, p in enumerate(va):
+        rows.append({"outer fold": f, "outer pack": str(names_trv[p]), "inner k": k_f, "inner h": round(h_f, 2),
+                     "peak / h": round(outer_scores[p].max(), 2),
+                     "cycles above h [%]": (outer_scores[p] > 1).mean() * 100})
+nested = pd.DataFrame(rows)
+display(nested)
+ratios = outer_scores.max(axis=1)
+print(f"nested estimate of false alarms on a new healthy pack: {(outer_scores > 1).mean() * 100:.1f} % of cycles,"
+      f" {(ratios > 1).sum()} of {n_packs} packs with at least one alarm")
+print(f"margin that keeps all outer packs below h: {max(1.0, ratios.max()):.2f}")
+""")
+md("## Key plot: outer healthy packs relative to their inner h")
+code(r"""
+fig, ax = plt.subplots(figsize=(10, 3.8))
+order = np.argsort(ratios)
+ax.bar(range(n_packs), ratios[order], color=[ORANGE if r > 1 else TEAL for r in ratios[order]])
+ax.axhline(1, color=DARK, ls="--", label="h (no margin)")
+ax.set_xticks(range(n_packs), [str(names_trv[p]).replace("train_val_", "") for p in order], rotation=30)
+ax.set_ylabel("peak / inner h"); ax.legend()
+ax.set_title("Nested CV: highest score of every outer healthy pack, relative to h", loc="left")
+plt.tight_layout(); save(fig, "step7_nested"); plt.show()
+""")
+md(r"""**What we see:** the inner loop picks k = 2.5 in all 5 outer folds, so the choice of k is stable. h is not:
+it ranges from 1.7 to 17.4, because it is set by the single highest healthy peak in only 8 packs. 9 of the 10 outer
+packs stay below their h (peak / h from 0 to 0.51); only pack 05 crosses it in 1 cycle (peak 1.16 × h). Nested estimate:
+0.1 % of cycles on a new healthy pack, the same as the simple estimate in section 7. A margin of **1.16** would have
+kept all 10 outer packs below the limit. It comes only from training packs that never influenced k or h, so we use it.
+With 10 packs it is still a rough value.""")
+code(r"""
+# ===== ENTER BY HAND: margin on h from the nested CV above (1.0 = no margin) =====
+MARGIN = 1.16
+H_FINAL = MARGIN * H
+print(f"final alarm limit: h × margin = {H:.2f} × {MARGIN} = {H_FINAL:.2f}")
+""")

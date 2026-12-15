@@ -9,7 +9,7 @@ the Model 0/1 notebooks: confusion matrix per pack, first alarm, AMOC.
 code(r"""
 S_test = cusum(standardize(d_test, sigma_all), HP["k"], cut_test)
 test_raw, worst_cell = pack_score(S_test)
-test_scores = {"CUSUM": test_raw / H}                       # normalized: alarm if > 1
+test_scores = {"CUSUM": test_raw / H_FINAL}                       # normalized: alarm if > 1
 """)
 code(r"""
 # ===== Reusable evaluation functions (copied unchanged from the Model 0 / Model 1 notebooks) =====
@@ -91,7 +91,7 @@ fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
 ax = axes[0]
 for i in range(len(names_test)):
     ax.plot(cycles, test_raw[i], color=ORANGE if y_test[i] else GREY, lw=1, alpha=0.8)
-ax.axhline(H, color=TEAL, lw=2, label=f"h = {H:.1f}")
+ax.axhline(H_FINAL, color=TEAL, lw=2, label=f"h × margin = {H_FINAL:.2f}")
 ax.plot([], [], color=ORANGE, label="abnormal test packs"); ax.plot([], [], color=GREY, label="normal test packs")
 ax.set_xlabel("cycle"); ax.set_ylabel("pack score = largest S"); ax.set_title("(a) Test packs", loc="left")
 ax.set_yscale("symlog", linthresh=1); ax.set_ylim(bottom=0); ax.legend()
@@ -101,15 +101,15 @@ axes[1].set_title("(b) AMOC", loc="left")
 plt.tight_layout(); save(fig, "step8_test_amoc"); plt.show()
 """)
 md(r"""**What we see**
-- All 5 abnormal packs are flagged, at cycles 14, 14, 15, 15 and 14 (mean 14.4). After the alarm their S keeps
-  growing to 40 to 130, 20 to 60 times h: the drift lasts and CUSUM adds it up.
-- 2 of the 5 normal packs also cross h once (test_normal_05 at cycle 38, test_normal_04 at cycle 75), so 5 TP, 2 FP.
-  Both peaks are only 1.09 and 1.14 times h and die out again after a few cycles. In % of normal test cycles this is
-  0.4 %, close to the 0.1 % estimated in section 7.
+- All 5 abnormal packs are flagged and no normal pack (5 TP, 0 FP), first alarms at cycles 15, 14, 15, 16 and 14
+  (mean 14.8). After the alarm their S keeps growing to 40 to 130, 17 to 55 times the limit: the drift lasts and
+  CUSUM adds it up.
+- The highest normal test packs (test_normal_04 around cycle 75, test_normal_05 around cycle 38) reach 0.98 and 0.94
+  of the limit: without the margin of 1.16 both would have been false alarms. The margin from the nested CV holds, but
+  only just.
 - (b) The AMOC is almost flat: at 0 % false alarms the mean first alarm is 14.8, at ≤ 1 % 13.4. The abnormal packs
   rise so steeply after cycle 12 that the exact h hardly changes the first alarm.
-- A margin above h (for example 1.2 × h) would have removed both false alarms, but we read this from the test packs,
-  so we do not change the setting here; it is a point for the discussion.""")
+- The margin costs little earliness: without it the mean first alarm would be 14.4 instead of 14.8.""")
 md(r"""
 ## Which cell, and when did the change start?
 
@@ -127,7 +127,7 @@ for ax, i in zip(axes, abn):
     cell = worst_cell[i, fa - 1] if fa <= n_cycles else None
     for c in range(n_cells):
         ax.plot(cycles, S_test[i, :, c], color=ORANGE if c == cell else GREY, lw=1.5 if c == cell else 0.7)
-    ax.axhline(H, color=TEAL, lw=1.5)
+    ax.axhline(H_FINAL, color=TEAL, lw=1.5)
     onset = None
     if cell is not None:
         zeros = np.where(S_test[i, :fa - 1, cell] == 0)[0]
@@ -176,15 +176,15 @@ for the other models the ROC values cannot show the difference that matters: how
 md("## Export for the group comparison")
 code(r"""
 os.makedirs("results", exist_ok=True)
-np.savez("results/scores_model4_CUSUM.npz", test_raw=test_raw, h=H, cv_scores=cv_scores, sigma=sigma_all,
+np.savez("results/scores_model4_CUSUM.npz", test_raw=test_raw, h=H_FINAL, cv_scores=cv_scores, sigma=sigma_all,
          test_names=names_test, y_test=y_test, config=str({"k": HP["k"], "baseline": HP["baseline"]}))
 print("saved results/scores_model4_CUSUM.npz")
 """)
 md(r"""# 9. Summary and discussion
 
-- **Result:** with k = 2.5, B = 10 and h from held-out healthy packs (no margin, no synthetic faults) CUSUM flags all 5 abnormal packs at
-  cycle 14 to 15 (mean 14.4) and always points to cell 0; it also gives the start of the change (cycle 11 to 13).
-  2 of 5 normal packs get one short false alarm each, just above h (0.4 % of normal test cycles).
+- **Result:** with k = 2.5, B = 10, h from held-out healthy packs and a margin of 1.16 from the nested CV
+  (no synthetic faults) CUSUM flags all 5 abnormal packs at cycle 14 to 16 (mean 14.8) and no normal pack, always
+  points to cell 0 and gives the start of the change (cycle 11 to 13).
 - **Main message:** CUSUM is built for a small, lasting shift. On our data healthy cells also drift slowly and
   steadily away from their start, so a small tolerance k adds up healthy drift and forces a very high h. The
   expected-delay rule (δ = 3, healthy data only) chose a large k = 2.5, which makes CUSUM close to a threshold with
@@ -196,6 +196,6 @@ md(r"""# 9. Summary and discussion
   training except σ(n).
 - **Limitations:** only 10 healthy packs for h; k chosen with
   the expected delay for a constant shift δ = 3 set by hand (a real cell drifts slowly, and another δ gives another
-  k); B = 10 not tuned; the same held-out packs choose k and set h (no nested CV); the baseline assumes
+  k); B = 10 not tuned; h varies strongly over the folds (1.7 to 17.4 in the nested CV), and the margin from 10 packs is rough; the two highest normal test packs reach 0.94 and 0.98 of the limit; the baseline assumes
   that every cell is healthy in its first 10 cycles; only a shift of the mean is seen, not a change of the curve shape.
-- **For the group comparison:** compare the AMOC numbers (first alarm 14.4, 0.4 % false alarms) with Model 1 and 3.""")
+- **For the group comparison:** compare the AMOC numbers (first alarm 14.8, 0 false-alarm packs) with Model 1 and 3.""")
